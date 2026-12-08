@@ -37,10 +37,16 @@ module tb_v2;
     logic        rx_drive = 1;                            // TB drives uio[3] for uart_rx program
     logic        tdo_drive = 0;
     logic        jtag_active = 0;
+    logic        spi_slave_active = 0;
+    logic        tb_sck = 0, tb_mosi = 0, tb_cs_n = 1;
+    logic        ps2_active = 0;
+    logic        ps2_data = 1, ps2_clk = 1;
 
     always @* begin
+        uio_in[0] = ps2_active ? ps2_data : (spi_slave_active ? tb_sck : 1'b0);
+        uio_in[1] = ps2_active ? ps2_clk : (spi_slave_active ? tb_mosi : 1'b0);
         uio_in[2] = jtag_active ? tdo_drive : spi_miso;
-        uio_in[3] = rx_drive;
+        uio_in[3] = spi_slave_active ? tb_cs_n : rx_drive;
         uio_in[4] = scl;
         uio_in[5] = sda;
     end
@@ -315,6 +321,9 @@ module tb_v2;
     logic [7:0]  got8;
     time t1, t2;
     logic [31:0] i2c_word;
+    logic [7:0]  miso_captured;
+    logic [10:0] ps2_frame;
+    logic [7:0]  ps2_byte;
     int i;
 
     initial begin
@@ -406,6 +415,60 @@ module tb_v2;
         check(i2c_written === 8'h77, "i2c program data byte 0x77");
         fifo_pop32(0, word);
         check(word[1:0] === 2'b00, "i2c program ACK bits zero");
+        sm_stop(0);
+
+        // ---- SPI target program: TB master sends 0xA5, slave returns 0x3C ----
+        load_program("examples/spi_slave.hex", 11);
+        sm_start(0, 16'd2, 5'd0, 5'd2, 5'd10,
+                 3'd2, 4'd1, 3'd0, 4'd4, 3'd1,
+                 1'b0, 1'b0, 1'b0, 1'b0);
+        spi_slave_active = 1;
+        fifo_push32(0, 32'h3C000000);
+        tb_cs_n = 1'b0;
+        #2000;
+        miso_captured = 8'h00;
+        for (i = 7; i >= 0; i--) begin
+            tb_mosi = (8'hA5 >> i) & 1;
+            #1000;
+            tb_sck = 1'b1;
+            miso_captured[i] = uio_out[2];
+            #1000;
+            tb_sck = 1'b0;
+        end
+        #1000;
+        tb_cs_n = 1'b1;
+        spi_slave_active = 0;
+        check(miso_captured === 8'h3C, "spi slave program MISO byte 0x3C");
+        fifo_pop32(0, word);
+        check(word[7:0] === 8'hA5, "spi slave program MOSI byte 0xA5");
+        sm_stop(0);
+
+        // ---- PS/2 receiver program: frame for 0x5A ----
+        load_program("examples/ps2_rx.hex", 7);
+        sm_start(0, 16'd5, 5'd0, 5'd1, 5'd6,
+                 3'd0, 4'd4, 3'd0, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b0, 1'b0);
+        ps2_active = 1;
+        ps2_frame[0] = 1'b0;
+        for (i = 0; i < 8; i++) ps2_frame[1+i] = (8'h5A >> i) & 1;
+        ps2_frame[9] = 1'b1;
+        ps2_frame[10] = 1'b1;
+        for (i = 0; i < 11; i++) begin
+            ps2_data = ps2_frame[i];
+            #2000;
+            ps2_clk = 1'b0;
+            #2000;
+            ps2_clk = 1'b1;
+        end
+        ps2_active = 0;
+        #5000;
+        fifo_pop32(0, word);
+        ps2_byte = 8'h00;
+        for (i = 0; i < 8; i++) ps2_byte[i] = word[9-i];
+        check(word[10] === 1'b0, "ps2 start bit zero");
+        check(ps2_byte === 8'h5A, "ps2 program receives 0x5A");
+        check(word[1] === 1'b1, "ps2 parity bit one");
+        check(word[0] === 1'b1, "ps2 stop bit one");
         sm_stop(0);
 
         // ---- JTAG shift: TDI 0xDE, TDO pattern 0x96 ----
