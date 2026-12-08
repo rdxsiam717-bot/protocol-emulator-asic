@@ -19,7 +19,9 @@ Checked against the competition page on 9 Dec 2026. Deadline:
   docs/isa-reference.md.
 - [x] Assembler and toolchain: tools/pioasm.py plus tools/host.py.
 - [x] Example programs: examples/ holds square wave, UART TX, UART RX,
-  SPI master with chip-select companion, I2C write and JTAG shift.
+  SPI master with chip-select companion, SPI target, I2C write,
+  JTAG shift and a PS/2 receiver. Both controller and target roles
+  are covered.
 - [ ] Verification write-up: docs/verification.md, updated with final
   numbers before submission.
 - [x] AI tool use described in the write-up, as the rules require.
@@ -36,7 +38,11 @@ Checked against the competition page on 9 Dec 2026. Deadline:
 - Novel verification: self-checking SystemVerilog testbenches with SPI
   and I2C slave models, cocotb regression in CI, assembler-generated
   program images loaded through the real host protocol in tests, and
-  formal checks planned for the state-machine core.
+  formal proofs (Yosys SAT, depth 30) covering FIFO safety, stall
+  behaviour, program counter bounds and pin release on stop. A
+  generic Yosys synthesis of the full design gives about 17.6K
+  cells, inside the 8x4 tile budget of roughly 32K cells, ahead of
+  the real LibreLane run.
 - Stretch protocols: JTAG shift ships as an example program. USB and
   10Mbit Ethernet stay out of scope for this entry; the pin engine
   timing headroom (single-cycle instructions at 50 MHz, integer clock
@@ -46,11 +52,12 @@ Checked against the competition page on 9 Dec 2026. Deadline:
 
 - 24 digital pins: the design uses ui[0], uo[0..4] and uio[0..7].
 - 1.2 V supply only for 8x4: no analogue or higher-voltage features.
-- Demo board clock measured at 60 MHz from the RP2350. The UART host
-  link is timed for 50 MHz in simulation; before submission the clock
-  divider constants get a 60 MHz option (CLKS_PER_BIT 521) so the
-  fabricated chip talks at 115200 baud on the real board. Tracked as a
-  pre-submission task.
+- Demo board clock measured at 60 MHz from the RP2350. The UART
+  divider is host-programmable (registers 0x07 and 0x08, reset
+  default 434 for 50 MHz); the host tool sets 521 for the 60 MHz
+  board clock, and the regression bench verifies a PING exchange
+  at the 60 MHz divider. The divider commits only while the UART
+  is idle, so the change never garbles its own reply.
 - State is lost when the design is deselected. The host tool reloads
   programs on each connection, which matches the intended demo flow.
 - External parts belong on a Pmod and must be documented. I2C examples
@@ -65,9 +72,10 @@ Checked against the competition page on 9 Dec 2026. Deadline:
 
 1. Confirm version 2 GDS and precheck pass; fix any timing or area
    failures.
-2. Add the 60 MHz UART timing option and re-verify at 60 MHz.
-3. Formal verification pass on the state machine (SymbiYosys
-   assertions for PC bounds, FIFO safety and stall behaviour).
+2. ~~Add the 60 MHz UART timing option~~ Done 9 Dec 2026: host
+   programmable divider, verified at 521 in simulation.
+3. ~~Formal verification pass~~ Done 9 Dec 2026: eight assertions
+   proved with Yosys SAT at depth 30.
 4. Gate-level simulation of the hardened netlist.
 5. Host demo script run end to end in simulation, plus a short demo
    video if time allows (optional under the rules).

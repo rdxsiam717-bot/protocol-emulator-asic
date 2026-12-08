@@ -51,6 +51,22 @@ this write-up comes from a simulation or CI run recorded in the
 repository history, and the entrant can reproduce each one with the
 commands in the README.
 
+## Bugs the benches caught and the permanent fixes
+
+- **Baud change garbled its own reply.** Writing the low divider
+  byte first produced a transient divider, and the reply left at
+  the wrong rate. The divider now sits in a shadow register and
+  commits only while the UART and command logic are idle, so a
+  baud change can never corrupt the reply that requested it.
+  Implausible dividers below 16 are ignored.
+- **A stopped state machine masked the next program's inputs.**
+  Pin directions from an earlier program persisted through the
+  combined pin state, so an SPI target program waited forever on
+  a chip-select pin that a stopped companion machine still drove.
+  A disabled or restarted state machine now releases all of its
+  pins, and the formal harness proves a disabled machine drives
+  no pins.
+
 ## Known limitations
 
 - EXEC and side-set instructions are not implemented; EXEC executes as
