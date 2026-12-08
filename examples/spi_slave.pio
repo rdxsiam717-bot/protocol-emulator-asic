@@ -1,0 +1,25 @@
+; SPI target (slave), mode 0, MSB first.
+; Pins: SCK = pin 0 (in), MOSI = pin 1 (in), MISO = pin 2 (out),
+; CS_N = pin 3 (in). Configure in_base = 1 (MOSI), out_base = 2
+; (MISO), set_base = 0, set_count = 4, out_shift_right = 0,
+; in_shift_right = 0. The init clears directions on pins 0-3 through
+; the SET window and then enables MISO through the OUT window, so
+; leftover directions from another program cannot mask the inputs.
+; Host pushes the byte to transmit in bits [31:24]; the received byte
+; returns in bits [7:0] of the RX word.
+; WAIT pin indexes are relative to in_base: SCK is index 7, CS_N index 2.
+.program spi_slave
+    set pindirs, 0
+    mov pindirs, !null
+.wrap_target
+    pull block
+    wait 0 pin 2
+    set x, 7
+bitloop:
+    out pins, 1
+    wait 1 pin 7
+    in pins, 1
+    wait 0 pin 7
+    jmp x--, bitloop
+    push block
+.wrap
