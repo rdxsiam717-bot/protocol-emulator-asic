@@ -224,6 +224,14 @@ module pio_sm (
                 delay_cnt <= 5'd0;
                 div_cnt <= 16'd0;
                 stall_r <= 1'b0;
+                pin_oe  <= 8'b0;
+                pin_out <= 8'b0;
+            end else if (!enable) begin
+                // A stopped state machine releases its pins, so a
+                // program that ran earlier cannot mask the inputs of
+                // the next one through the combined pin state.
+                pin_oe  <= 8'b0;
+                pin_out <= 8'b0;
             end else if (enable) begin
                 if (div_cnt + 16'd1 >= div_period)
                     div_cnt <= 16'd0;

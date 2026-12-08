@@ -1,13 +1,15 @@
 // UART receiver, 8N1, mid-bit sampling.
-// CLKS_PER_BIT = clock frequency / baud rate.
-module uart_rx #(
-    parameter CLKS_PER_BIT = 434
-) (
+// clks_per_bit = clock frequency / baud rate, set by the host so the
+// link runs at 115200 baud on both 50 MHz simulation and the 60 MHz
+// demo board clock.
+module uart_rx (
     input  logic       clk,
     input  logic       rst_n,
+    input  logic [15:0] clks_per_bit,
     input  logic       rx,
     output logic  [7:0] data,
-    output logic        valid
+    output logic        valid,
+    output logic        idle
 );
     localparam S_IDLE  = 2'd0;
     localparam S_START = 2'd1;
@@ -19,6 +21,8 @@ module uart_rx #(
     logic [2:0]  bit_idx;
     logic [7:0]  shift;
     logic        rx_sync1, rx_sync2;
+
+    assign idle = (state == S_IDLE);
 
     always_ff @(posedge clk or negedge rst_n) begin
         if (!rst_n) begin
@@ -48,7 +52,7 @@ module uart_rx #(
                         state <= S_START;
                 end
                 S_START: begin
-                    if (clk_cnt == (CLKS_PER_BIT/2 - 1)) begin
+                    if (clk_cnt == (clks_per_bit/2 - 1)) begin
                         if (rx_sync2 == 1'b0) begin
                             clk_cnt <= 16'd0;
                             state   <= S_DATA;
@@ -60,7 +64,7 @@ module uart_rx #(
                     end
                 end
                 S_DATA: begin
-                    if (clk_cnt == CLKS_PER_BIT - 1) begin
+                    if (clk_cnt == clks_per_bit - 1) begin
                         clk_cnt <= 16'd0;
                         shift[bit_idx] <= rx_sync2;
                         if (bit_idx == 3'd7) begin
@@ -74,7 +78,7 @@ module uart_rx #(
                     end
                 end
                 S_STOP: begin
-                    if (clk_cnt == CLKS_PER_BIT - 1) begin
+                    if (clk_cnt == clks_per_bit - 1) begin
                         clk_cnt <= 16'd0;
                         data    <= shift;
                         valid   <= 1'b1;

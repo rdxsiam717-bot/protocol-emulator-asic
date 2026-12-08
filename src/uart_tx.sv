@@ -1,10 +1,9 @@
 // UART transmitter, 8N1.
 // Pulse start with data set; busy stays high until the stop bit ends.
-module uart_tx #(
-    parameter CLKS_PER_BIT = 434
-) (
+module uart_tx (
     input  logic       clk,
     input  logic       rst_n,
+    input  logic [15:0] clks_per_bit,
     input  logic       start,
     input  logic [7:0] data,
     output logic        tx,
@@ -43,7 +42,7 @@ module uart_tx #(
                 end
                 S_START: begin
                     tx <= 1'b0;
-                    if (clk_cnt == CLKS_PER_BIT - 1) begin
+                    if (clk_cnt == clks_per_bit - 1) begin
                         clk_cnt <= 16'd0;
                         state   <= S_DATA;
                     end else begin
@@ -52,7 +51,7 @@ module uart_tx #(
                 end
                 S_DATA: begin
                     tx <= shift[bit_idx];
-                    if (clk_cnt == CLKS_PER_BIT - 1) begin
+                    if (clk_cnt == clks_per_bit - 1) begin
                         clk_cnt <= 16'd0;
                         if (bit_idx == 3'd7) begin
                             bit_idx <= 3'd0;
@@ -66,7 +65,7 @@ module uart_tx #(
                 end
                 S_STOP: begin
                     tx <= 1'b1;
-                    if (clk_cnt == CLKS_PER_BIT - 1) begin
+                    if (clk_cnt == clks_per_bit - 1) begin
                         clk_cnt <= 16'd0;
                         busy    <= 1'b0;
                         state   <= S_IDLE;

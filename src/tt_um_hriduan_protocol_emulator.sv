@@ -47,7 +47,14 @@ module tt_um_hriduan_protocol_emulator (
     input  logic       clk,
     input  logic       rst_n
 );
-    localparam int CLKS_PER_BIT = 434;  // 50 MHz / 115200
+    // UART divider registers: 434 = 50 MHz / 115200 (reset default),
+    // 521 = 60 MHz / 115200 for the Tiny Tapeout demo board clock.
+    // Writes land in a shadow register; the new divider commits only
+    // when the UART and command logic are idle, so a divider change
+    // never garbles the reply to the write that requested it.
+    logic [15:0] reg_baud;
+    logic [15:0] reg_baud_shadow;
+    logic        baud_pending;
 
     // ---- UART ----
     logic [7:0] rx_data;
@@ -55,14 +62,15 @@ module tt_um_hriduan_protocol_emulator (
     logic       tx_start;
     logic [7:0] tx_data;
     logic       tx_busy;
+    logic       rx_idle;
     logic       tx_line;
 
-    uart_rx #(.CLKS_PER_BIT(CLKS_PER_BIT)) u_rx (
-        .clk(clk), .rst_n(rst_n), .rx(ui_in[0]),
-        .data(rx_data), .valid(rx_valid)
+    uart_rx u_rx (
+        .clk(clk), .rst_n(rst_n), .clks_per_bit(reg_baud), .rx(ui_in[0]),
+        .data(rx_data), .valid(rx_valid), .idle(rx_idle)
     );
-    uart_tx #(.CLKS_PER_BIT(CLKS_PER_BIT)) u_tx (
-        .clk(clk), .rst_n(rst_n), .start(tx_start), .data(tx_data),
+    uart_tx u_tx (
+        .clk(clk), .rst_n(rst_n), .clks_per_bit(reg_baud), .start(tx_start), .data(tx_data),
         .tx(tx_line), .busy(tx_busy)
     );
 
@@ -146,6 +154,8 @@ module tt_um_hriduan_protocol_emulator (
             8'h04: read_reg = status_reg;
             8'h05: read_reg = 8'h20;
             8'h06: read_reg = {7'b0, reg_pin_mode};
+            8'h07: read_reg = reg_baud_shadow[7:0];
+            8'h08: read_reg = reg_baud_shadow[15:8];
             default: read_reg = 8'h00;
         endcase
     endfunction
@@ -226,10 +236,23 @@ module tt_um_hriduan_protocol_emulator (
             reg_i2c_div  <= 8'd124;
             reg_gpio     <= 8'd0;
             reg_pin_mode <= 1'b0;
+            for (int i = 0; i < 8; i++) resp[i] <= 8'd0;
+            reg_baud <= 16'd434;
+            reg_baud_shadow <= 16'd434;
+            baud_pending <= 1'b0;
         end else begin
             tx_start  <= 1'b0;
             spi_start <= 1'b0;
             i2c_start <= 1'b0;
+
+            // Deferred baud commit: apply only while fully idle, and
+            // ignore implausible dividers that would break the UART.
+            if (baud_pending && !tx_busy && !tx_start && !resp_active
+                    && rx_idle && cstate == C_IDLE) begin
+                if (reg_baud_shadow >= 16'd16)
+                    reg_baud <= reg_baud_shadow;
+                baud_pending <= 1'b0;
+            end
 
             case (cstate)
                 C_IDLE: begin
@@ -269,6 +292,11 @@ module tt_um_hriduan_protocol_emulator (
                                 8'h02: reg_i2c_div  <= payload[1];
                                 8'h03: reg_gpio     <= payload[1];
                                 8'h06: reg_pin_mode <= payload[1][0];
+                            8'h07: reg_baud_shadow[7:0] <= payload[1];
+                            8'h08: begin
+                                reg_baud_shadow[15:8] <= payload[1];
+                                baud_pending <= 1'b1;
+                            end
                                 default: begin end
                             endcase
                             resp[0] <= 8'h82; resp[1] <= 8'd0;
