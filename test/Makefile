@@ -6,7 +6,7 @@ SIM ?= icarus
 FST ?= -fst # Use more efficient FST format
 TOPLEVEL_LANG ?= verilog
 SRC_DIR = $(PWD)/../src
-PROJECT_SOURCES = project.v
+PROJECT_SOURCES = tt_um_hriduan_protocol_emulator.v uart_rx.v uart_tx.v spi_master.v i2c_master.v
 
 ifneq ($(GATES),yes)
 
