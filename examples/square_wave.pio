@@ -1,0 +1,9 @@
+; Square wave on one pin. Configure: set_base = pin, set_count = 1.
+; Period = 32 state-machine cycles. Pick clkdiv for the rate you want:
+; at 50 MHz with clkdiv 15625 the output is about 100 Hz.
+.program square_wave
+    set pindirs, 1
+.wrap_target
+    set pins, 1 [15]
+    set pins, 0 [15]
+.wrap

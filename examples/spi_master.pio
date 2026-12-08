@@ -1,0 +1,25 @@
+; SPI master, mode 0, MSB first, 8-bit transfers. Runs on SM0.
+; Configure SM0: out_base = MOSI pin, out_count = 1, set_base = SCK pin,
+; set_count = 1, in_base = MISO pin, out_shift_right = 0,
+; in_shift_right = 0. Host pushes the byte in bits [31:24].
+; Received byte returns in bits [7:0] of the RX FIFO word.
+; IRQ 0 marks transfer start, IRQ 1 marks transfer end, so a second
+; state machine can drive chip select (see spi_cs.pio).
+.program spi_master
+    set pindirs, 1
+    mov pindirs, !null
+    set pins, 0
+.wrap_target
+    pull block
+    irq 0
+    nop [3]
+    set x, 7
+bitloop:
+    out pins, 1
+    set pins, 1
+    in pins, 1
+    set pins, 0
+    jmp x--, bitloop
+    irq 1
+    push block
+.wrap

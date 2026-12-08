@@ -1,0 +1,20 @@
+; JTAG data-register shift, 8 bits, MSB first on TDI, TDO captured.
+; Configure: out_base = TDI pin, out_count = 1, set_base = TCK pin,
+; set_count = 1, in_base = TDO pin, out_shift_right = 0,
+; in_shift_right = 0. Host pushes TDI byte in bits [31:24].
+; Captured TDO byte returns in bits [7:0]. TMS sequencing belongs to
+; the host or a companion state machine holding TMS low for Shift-DR.
+.program jtag_shift
+    set pindirs, 1
+    mov pindirs, !null
+.wrap_target
+    pull block
+    set x, 7
+bitloop:
+    out pins, 1
+    set pins, 1
+    in pins, 1
+    set pins, 0
+    jmp x--, bitloop
+    push block
+.wrap

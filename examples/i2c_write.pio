@@ -1,0 +1,51 @@
+; I2C write of one data byte to a 7-bit address, open-drain style.
+; Configure: out_base = SDA pin, out_count = 1, set_base = SCL pin,
+; set_count = 1, in_base = SDA pin, out_shift_right = 1,
+; in_shift_right = 0.
+; Pins idle released (direction 0, external pull-ups hold the bus high).
+; Driving a pin means direction 1 with value 0, the open-drain low.
+; OUT pindirs consumes one OSR bit per SDA step: bit 1 drives SDA low,
+; bit 0 releases it. The host packs one 32-bit word per transaction:
+;   bit 0      start drive (1)
+;   bits 1-8   address byte, MSB first as consumed LSB first from OSR
+;              (host bit-reverses each byte)
+;   bit 9      ACK slot (0 = release SDA)
+;   bits 10-17 data byte, bit-reversed
+;   bit 18     ACK slot (0)
+;   bit 19     stop setup (1 = drive SDA low)
+;   bit 20     stop release (0)
+; The two sampled ACK bits return in bits [1:0] of the RX FIFO word
+; (0 = ACK). tools/host.py builds this word for you.
+.program i2c_write
+    set pins, 0
+    set pindirs, 0
+.wrap_target
+    pull block
+    set pindirs, 0
+    out pindirs, 1
+    set x, 7
+addrloop:
+    set pindirs, 1
+    out pindirs, 1
+    set pindirs, 0 [3]
+    set pindirs, 1
+    jmp x--, addrloop
+    out pindirs, 1
+    set pindirs, 0 [3]
+    in pins, 1
+    set pindirs, 1
+    set x, 7
+dataloop:
+    out pindirs, 1
+    set pindirs, 0 [3]
+    set pindirs, 1
+    jmp x--, dataloop
+    out pindirs, 1
+    set pindirs, 0 [3]
+    in pins, 1
+    set pindirs, 1
+    out pindirs, 1
+    set pindirs, 0
+    out pindirs, 1
+    push block
+.wrap

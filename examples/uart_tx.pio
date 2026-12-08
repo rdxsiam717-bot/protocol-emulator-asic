@@ -1,0 +1,17 @@
+; UART transmitter, 8N1, LSB first.
+; Configure: out_base = TX pin, out_count = 1, set_base = TX pin,
+; set_count = 1, out_shift_right = 1, clkdiv = 31 at 50 MHz.
+; One bit lasts 14 state-machine cycles: 14 * 31 = 434 clocks = 115200 baud.
+; Host pushes one byte per FIFO word, byte in bits [7:0].
+.program uart_tx
+    set pindirs, 1
+    set pins, 1
+.wrap_target
+    pull block
+    set x, 7
+    set pins, 0 [13]
+bitloop:
+    out pins, 1 [6]
+    jmp x--, bitloop [6]
+    set pins, 1 [13]
+.wrap

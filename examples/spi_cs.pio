@@ -1,0 +1,11 @@
+; Chip-select companion for spi_master.pio. Runs on SM1.
+; Configure SM1: set_base = CS pin, set_count = 1.
+.program spi_cs
+    set pindirs, 1
+    set pins, 1
+.wrap_target
+    wait 1 irq 0
+    set pins, 0
+    wait 1 irq 1
+    set pins, 1
+.wrap
