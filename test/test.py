@@ -88,11 +88,11 @@ async def test_protocol_emulator(dut):
     await expect(dut, 0x01, "READ_REG len")
     await expect(dut, 0x04, "READ_REG value")
 
-    # VERSION register reads 0x10
+    # VERSION register reads 0x20
     await send_cmd(dut, (0x03, 0x01, 0x05))
     await expect(dut, 0x83, "VERSION cmd")
     await expect(dut, 0x01, "VERSION len")
-    await expect(dut, 0x10, "VERSION value")
+    await expect(dut, 0x20, "VERSION value")
 
     # GPIO_SET mask 0x03 value 0x01 -> uio[6] high, uio[7] low
     await send_cmd(dut, (0x07, 0x02, 0x03, 0x01))
@@ -109,3 +109,61 @@ async def test_protocol_emulator(dut):
     await expect(dut, 0x01, "BAD code")
 
     dut._log.info("All cocotb checks passed")
+
+
+async def pio_write(dut, addr, data):
+    await send_cmd(dut, (0x08, 0x02, addr, data))
+    await expect(dut, 0x88, "PIO_WRITE cmd")
+    await expect(dut, 0x00, "PIO_WRITE len")
+
+
+@cocotb.test()
+async def test_pio_square_wave(dut):
+    """Load the square-wave PIO program and check pin 6 toggles."""
+    clock = Clock(dut.clk, CLK_NS, units="ns")
+    cocotb.start_soon(clock.start())
+
+    dut.ena.value = 1
+    dut.ui_in.value = 1
+    dut.uio_in.value = 0
+    dut.rst_n.value = 0
+    await ClockCycles(dut.clk, 10)
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 50)
+
+    # PIO pin mode on.
+    await send_cmd(dut, (0x02, 0x02, 0x06, 0x01))
+    await expect(dut, 0x82, "PIN_MODE cmd")
+    await expect(dut, 0x00, "PIN_MODE len")
+
+    # square_wave program: set pindirs,1 / set pins,1 [15] / set pins,0 [15]
+    words = (0xE081, 0xEF01, 0xEF00)
+    payload = [0x00]
+    for w in words:
+        payload += [w & 0xFF, (w >> 8) & 0xFF]
+    await send_cmd(dut, (0x0A, len(payload), *payload))
+    await expect(dut, 0x8A, "LOAD_IMEM cmd")
+    await expect(dut, 0x00, "LOAD_IMEM len")
+
+    # Configure SM0: clkdiv 10, wrap 1..2, OUT/SET base pin 6 count 1.
+    await pio_write(dut, 0x03, 0x00)
+    await pio_write(dut, 0x05, 10)
+    await pio_write(dut, 0x06, 0)
+    await pio_write(dut, 0x07, 1)
+    await pio_write(dut, 0x08, 2)
+    await pio_write(dut, 0x09, (1 << 3) | 6)
+    await pio_write(dut, 0x0A, (1 << 3) | 6)
+    await pio_write(dut, 0x0B, 0)
+    await pio_write(dut, 0x0C, 0b0100)
+    await pio_write(dut, 0x04, 0x06)  # restart + flush
+    await pio_write(dut, 0x04, 0x01)  # enable
+
+    # Period is 32 SM cycles * 10 clocks = 320 clocks. Sample pin 6.
+    await ClockCycles(dut.clk, 100)
+    assert get_bit(dut.uio_oe.value, 6) == 1, "pin 6 should be an output"
+    seen = set()
+    for _ in range(400):
+        await RisingEdge(dut.clk)
+        seen.add(get_bit(dut.uio_out.value, 6))
+    assert seen == {0, 1}, f"pin 6 should toggle, saw {seen}"
+    dut._log.info("PASS PIO square wave toggles pin 6")
