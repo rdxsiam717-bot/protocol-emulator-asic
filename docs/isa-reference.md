@@ -1,0 +1,138 @@
+# Programmable pin engine: architecture and instruction set
+
+The chip contains two programmable state machines modelled on the RP2040
+PIO concept. Each state machine executes 16-bit instructions from a shared
+32-entry instruction memory and drives the eight bidirectional pins through
+programmable pin windows. New protocols load over the UART host link after
+fabrication, with no fixed function burned in.
+
+## Machine model
+
+Per state machine:
+
+- Program counter (5 bits) with wrap addresses: execution wraps from
+  `wrap_top` back to `wrap_bottom`, which makes tight protocol loops free.
+- Two 32-bit scratch registers, X and Y, used as counters and data holders.
+- Output shift register (OSR) fed by a 4-deep 32-bit TX FIFO. OUT shifts
+  bits from the OSR to pins or registers. Autopull refills the OSR when it
+  empties.
+- Input shift register (ISR) feeding a 4-deep 32-bit RX FIFO. IN shifts
+  pin or register bits into the ISR. Autopush moves the ISR to the FIFO at
+  a 32-bit threshold.
+- Programmable clock divider, 1 to 65535 system clocks per state-machine
+  cycle, so one design covers slow control buses and fast serial links.
+- Pin windows: OUT and SET each drive a base pin plus a count of pins,
+  IN reads from its own base pin, and JMP PIN tests a configured pin.
+  Pin values wrap modulo 8, matching the eight physical pins.
+- Four shared IRQ flags for synchronising the two state machines and the
+  host. WAIT IRQ with polarity 1 clears the flag it waited on.
+- Stall semantics: blocking PULL, PUSH and WAIT hold the program counter
+  until their condition clears. A non-blocking PULL on an empty FIFO loads
+  X into the OSR, which keeps free-running output programs simple.
+
+Both state machines share the pins. Output enables combine with OR, and
+where both drive one pin, SM1 wins. Reading pins returns the driven value
+on enabled pins and the external level elsewhere, which supports
+open-drain buses: hold the pin value at 0 and toggle its direction.
+
+Fixed SPI and I2C engines from version 1 remain available when the
+PIN_MODE register is 0. Setting PIN_MODE to 1 hands all eight pins to the
+state machines.
+
+## Instruction format
+
+```
+[15:13] opcode   [12:8] delay   [7:0] operand
+```
+
+The delay field adds 0 to 31 idle state-machine cycles after the
+instruction, which gives cycle-accurate protocol timing without NOP
+padding. Opcodes follow the RP2040 encoding.
+
+| Opcode | Mnemonic | Operand layout |
+| --- | --- | --- |
+| 000 | JMP | condition [7:5], target [4:0] |
+| 001 | WAIT | polarity [7], source [6:5], index [4:0] |
+| 010 | IN | source [7:5], count [4:0] (0 means 32) |
+| 011 | OUT | destination [7:5], count [4:0] (0 means 32) |
+| 100 | PUSH/PULL | bit7: 0 PUSH, 1 PULL; bit6 iffull/ifempty; bit5 block |
+| 101 | MOV | destination [7:5], operation [4:3], source [2:0] |
+| 110 | IRQ | bit7 clear, bit6 wait, index [1:0] |
+| 111 | SET | destination [7:5], immediate [4:0] |
+
+### JMP conditions
+
+0 always, 1 X is zero, 2 X-- (jump if X was non-zero, then decrement),
+3 Y is zero, 4 Y--, 5 X != Y, 6 configured pin is high,
+7 OSR is not empty.
+
+### WAIT sources
+
+0 GPIO: absolute pin index. 1 PIN: index relative to the IN base pin.
+2 IRQ: flag index 0 to 3.
+
+### IN sources
+
+0 PINS, 1 X, 2 Y, 3 NULL (zero), 4 ISR, 5 OSR.
+
+### OUT destinations
+
+0 PINS, 1 X, 2 Y, 3 PINDIRS, 4 PC, 5 EXEC (not implemented, executes as
+a no-operation), 6 ISR.
+
+### MOV
+
+Destinations: 0 PINS, 1 X, 2 Y, 3 PINDIRS, 4 PC, 5 EXEC (no-operation),
+6 ISR, 7 OSR. Sources: 0 PINS, 1 X, 2 Y, 3 NULL, 4 STATUS, 5 ISR, 6 OSR.
+Operations: 0 none, 1 bitwise invert, 2 bit-reverse. STATUS bits:
+bit0 TX FIFO empty, bit1 TX FIFO full, bit2 RX FIFO empty, bit3 RX FIFO
+full, for the executing state machine.
+
+### SET destinations
+
+0 PINS, 1 X, 2 Y, 4 PINDIRS. The immediate is 5 bits.
+
+### Shift behaviour
+
+OUT shifts right by default (least significant bit first) and IN shifts
+left by default, matching RP2040 defaults. Both directions are
+configurable per state machine. OUT to X or Y zero-extends the shifted
+field. MOV to ISR or OSR marks the register full (32 bits).
+
+## Host interface
+
+The UART command protocol from version 1 gains four commands:
+
+- `0x08 PIO_WRITE addr data` writes one engine register.
+- `0x09 PIO_READ addr` reads one engine register.
+- `0x0A LOAD_IMEM addr w0lo w0hi ...` loads up to seven instruction
+  words per command.
+- `0x0B FIFO_PUSH32` and `0x0C FIFO_POP32` move 32-bit words to and from
+  the selected state machine.
+
+Engine registers: 0x00 instruction pointer, 0x01/0x02 instruction data
+low/high (high commits and advances), 0x03 state-machine select,
+0x04 control (bit0 enable, bit1 restart, bit2 FIFO flush),
+0x05/0x06 clock divider, 0x07 wrap bottom, 0x08 wrap top,
+0x09 OUT pin window, 0x0A SET pin window, 0x0B IN base and JMP pin,
+0x0C shift configuration, 0x0D pull threshold, 0x0E FIFO byte staging,
+0x0F FIFO commit/load, 0x10 IRQ flags (write clears), 0x11 status,
+0x12 program counter (read), 0x13 RX stage advance (write),
+0x14 start address. Restart loads the program counter from the start
+address register, so pin setup instructions placed at the start
+address run again on every restart before the wrap loop takes over.
+
+`tools/host.py` wraps this protocol. `tools/pioasm.py` assembles
+programs. Example programs in `examples/` cover a square wave, UART
+transmit, UART receive, SPI with a chip-select companion state machine,
+an open-drain I2C write and a JTAG shift.
+
+## Design limits
+
+- EXEC is not implemented. MOV or OUT to EXEC executes as a no-operation.
+- Side-set is not implemented. Pin timing uses the delay field and SET
+  instructions instead.
+- The clock divider is integer only. Fractional division is future work.
+- State is lost when the design is deselected, as with every Tiny Tapeout
+  design. The host reloads programs after each selection, which the host
+  tool does in one command.
