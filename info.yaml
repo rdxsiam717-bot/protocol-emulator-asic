@@ -1,20 +1,22 @@
-# Tiny Tapeout project information — draft for the IHP template repository.
-# Copy into the repository root after creating it from ttihp-verilog-template.
+# Tiny Tapeout project information
 project:
   title: "Protocol Emulator ASIC"
   author: "Hriduan Omor Siam"
   discord: ""
-  description: "Protocol emulator: UART host link with SPI, I2C and GPIO"
-  language: "Verilog"
+  description: "Programmable protocol emulator: PIO-style pin engines plus SPI/I2C"
+  language: "SystemVerilog"
   clock_hz: 50000000
   tiles: "8x4"
   top_module: "tt_um_hriduan_protocol_emulator"
   source_files:
-    - "tt_um_hriduan_protocol_emulator.v"
-    - "uart_rx.v"
-    - "uart_tx.v"
-    - "spi_master.v"
-    - "i2c_master.v"
+    - "tt_um_hriduan_protocol_emulator.sv"
+    - "uart_rx.sv"
+    - "uart_tx.sv"
+    - "spi_master.sv"
+    - "i2c_master.sv"
+    - "pio_block.sv"
+    - "pio_sm.sv"
+    - "fifo_sync.sv"
 
 pinout:
   ui[0]: "UART RX (host to chip)"
@@ -29,17 +31,17 @@ pinout:
   uo[1]: "UART TX busy"
   uo[2]: "SPI busy"
   uo[3]: "I2C busy"
-  uo[4]: ""
+  uo[4]: "PIO pin mode"
   uo[5]: ""
   uo[6]: ""
   uo[7]: ""
-  uio[0]: "SPI SCK"
-  uio[1]: "SPI MOSI"
-  uio[2]: "SPI MISO"
-  uio[3]: "SPI CS_N"
-  uio[4]: "I2C SCL"
-  uio[5]: "I2C SDA"
-  uio[6]: "GPIO0"
-  uio[7]: "GPIO1"
+  uio[0]: "SPI SCK / PIO pin 0"
+  uio[1]: "SPI MOSI / PIO pin 1"
+  uio[2]: "SPI MISO / PIO pin 2"
+  uio[3]: "SPI CS_N / PIO pin 3"
+  uio[4]: "I2C SCL / PIO pin 4"
+  uio[5]: "I2C SDA / PIO pin 5"
+  uio[6]: "GPIO0 / PIO pin 6"
+  uio[7]: "GPIO1 / PIO pin 7"
 
 yaml_version: 6
