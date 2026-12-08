@@ -49,7 +49,7 @@ Frames are `[CMD][LEN][payload]` from host to chip. Replies are
 
 Registers: 0x00 SPI_DIV, 0x01 SPI_CFG, 0x02 I2C_DIV, 0x03 GPIO_OUT,
 0x04 STATUS (read-only), 0x05 VERSION (read-only, 0x20),
-0x06 PIN_MODE (0 = built-in engines own the pins, 1 = state machines).
+0x06 PIN_MODE, 0x07 BAUD_L, 0x08 BAUD_H (0 = built-in engines own the pins, 1 = state machines).
 
 The full state machine instruction set and register map are documented
 in `docs/isa-reference.md`.
@@ -90,7 +90,7 @@ python3 tools/pioasm.py examples/spi_master.pio
 
 ## Status
 
-- RTL and testbenches pass locally: 31 engine checks and 270 PIO checks.
+- RTL and testbenches pass locally: 42 engine checks and 350 PIO checks.
 - Hardening runs through the Tiny Tapeout GitHub Actions flow; see the
   Actions tab for the current GDS and precheck status.
 - Verification approach and results: `docs/verification.md`.
