@@ -4,7 +4,7 @@ project:
   title: "Protocol Emulator ASIC"
   author: "Hriduan Omor Siam"
   discord: ""
-  description: "Programmable protocol emulator: UART host link driving SPI, I2C and GPIO engines"
+  description: "Protocol emulator: UART host link with SPI, I2C and GPIO"
   language: "Verilog"
   clock_hz: 50000000
   tiles: "8x4"
