@@ -1,0 +1,437 @@
+// Self-checking testbench for version 2: programmable pin engine.
+// Loads example programs from examples/*.hex (assembler output) through the
+// UART host protocol and verifies square wave, UART TX/RX programs, a
+// two-state-machine SPI transfer, an I2C write program and a JTAG shift.
+`timescale 1ns/1ps
+module tb_v2;
+    localparam BIT_NS = 8680;
+
+    logic        clk = 0;
+    logic        rst_n = 0;
+    logic  [7:0] ui_in = 8'h01;
+    logic  [7:0] uo_out;
+    logic  [7:0] uio_in = 8'h00;
+    logic  [7:0] uio_out;
+    logic  [7:0] uio_oe;
+
+    always #10 clk = ~clk;
+
+    tt_um_hriduan_protocol_emulator dut (
+        .ui_in(ui_in), .uo_out(uo_out),
+        .uio_in(uio_in), .uio_out(uio_out), .uio_oe(uio_oe),
+        .ena(1'b1), .clk(clk), .rst_n(rst_n)
+    );
+
+    logic uart_tx_line;
+    assign uart_tx_line = uo_out[0];
+
+    // Pin views in PIO mode.
+    logic pio_tx;   assign pio_tx  = uio_out[0];          // uart_tx program output
+    logic spi_sck;  assign spi_sck = uio_out[0];
+    logic spi_mosi; assign spi_mosi = uio_out[1];
+    logic spi_cs_n; assign spi_cs_n = uio_out[3];
+    logic        spi_miso = 0;
+    logic scl;      assign scl = uio_oe[4] ? 1'b0 : 1'b1;
+    logic        sda_slave_pull = 0;
+    logic sda;      assign sda = (uio_oe[5] || sda_slave_pull) ? 1'b0 : 1'b1;
+    logic        rx_drive = 1;                            // TB drives uio[3] for uart_rx program
+    logic        tdo_drive = 0;
+    logic        jtag_active = 0;
+
+    always @* begin
+        uio_in[2] = jtag_active ? tdo_drive : spi_miso;
+        uio_in[3] = rx_drive;
+        uio_in[4] = scl;
+        uio_in[5] = sda;
+    end
+
+    int errors = 0;
+    int checks = 0;
+
+    task automatic check(input logic cond, input string name);
+        begin
+            checks++;
+            if (cond) $display("PASS: %s", name);
+            else begin
+                errors++;
+                $display("FAIL: %s", name);
+            end
+        end
+    endtask
+
+    // ---- UART host helpers ----
+    task automatic uart_send(input logic [7:0] b);
+        int i;
+        begin
+            ui_in[0] = 1'b0;
+            #(BIT_NS);
+            for (i = 0; i < 8; i++) begin
+                ui_in[0] = b[i];
+                #(BIT_NS);
+            end
+            ui_in[0] = 1'b1;
+            #(BIT_NS);
+        end
+    endtask
+
+    task automatic uart_recv(output logic [7:0] b);
+        int i;
+        begin
+            wait (uart_tx_line == 1'b0);
+            #(BIT_NS/2);
+            if (uart_tx_line !== 1'b0) begin
+                wait (uart_tx_line == 1'b0);
+                #(BIT_NS/2);
+            end
+            for (i = 0; i < 8; i++) begin
+                #(BIT_NS);
+                b[i] = uart_tx_line;
+            end
+            #(BIT_NS);
+        end
+    endtask
+
+    task automatic expect_byte(input logic [7:0] want, input string name);
+        logic [7:0] got;
+        begin
+            uart_recv(got);
+            checks++;
+            if (got === want) $display("PASS: %s = %02x", name, got);
+            else begin
+                errors++;
+                $display("FAIL: %s expected %02x got %02x", name, want, got);
+            end
+        end
+    endtask
+
+    task automatic send_frame(input logic [7:0] cmd, input logic [7:0] len,
+                              input logic [7:0] p0, input logic [7:0] p1,
+                              input logic [7:0] p2, input logic [7:0] p3);
+        begin
+            uart_send(cmd);
+            uart_send(len);
+            if (len > 0) uart_send(p0);
+            if (len > 1) uart_send(p1);
+            if (len > 2) uart_send(p2);
+            if (len > 3) uart_send(p3);
+        end
+    endtask
+
+    task automatic pio_write(input logic [7:0] addr, input logic [7:0] data);
+        begin
+            send_frame(8'h08, 8'd2, addr, data, 8'd0, 8'd0);
+            expect_byte(8'h88, "PIO_WRITE resp");
+            expect_byte(8'h00, "PIO_WRITE len");
+        end
+    endtask
+
+    task automatic write_reg(input logic [7:0] addr, input logic [7:0] data);
+        begin
+            send_frame(8'h02, 8'd2, addr, data, 8'd0, 8'd0);
+            expect_byte(8'h82, "WRITE_REG resp");
+            expect_byte(8'h00, "WRITE_REG len");
+        end
+    endtask
+
+    // Load a program hex file into instruction memory at base 0.
+    logic [15:0] prog [0:31];
+    task automatic load_program(input string fname, input int nwords);
+        int i, chunk, base;
+        begin
+            for (i = 0; i < 32; i++) prog[i] = 16'h0000;
+            $readmemh(fname, prog);
+            base = 0;
+            while (base < nwords) begin
+                chunk = (nwords - base > 7) ? 7 : (nwords - base);
+                uart_send(8'h0A);
+                uart_send(1 + 2*chunk);
+                uart_send(base[7:0]);
+                for (i = 0; i < chunk; i++) begin
+                    uart_send(prog[base+i][7:0]);
+                    uart_send(prog[base+i][15:8]);
+                end
+                expect_byte(8'h8A, "LOAD_IMEM resp");
+                expect_byte(8'h00, "LOAD_IMEM len");
+                base += chunk;
+            end
+        end
+    endtask
+
+    // Configure one state machine and start it.
+    task automatic sm_start(input int sm, input logic [15:0] clkdiv,
+                            input logic [4:0] start_addr,
+                            input logic [4:0] wrap_bottom, input logic [4:0] wrap_top,
+                            input logic [2:0] out_base, input logic [3:0] out_count,
+                            input logic [2:0] set_base, input logic [3:0] set_count,
+                            input logic [2:0] in_base,
+                            input logic autopull, input logic autopush,
+                            input logic out_sr, input logic in_sr);
+        begin
+            pio_write(8'h03, sm[7:0]);
+            pio_write(8'h05, clkdiv[7:0]);
+            pio_write(8'h06, clkdiv[15:8]);
+            pio_write(8'h07, {3'b0, wrap_bottom});
+            pio_write(8'h08, {3'b0, wrap_top});
+            pio_write(8'h09, {1'b0, out_count, out_base});
+            pio_write(8'h0A, {1'b0, set_count, set_base});
+            pio_write(8'h0B, {2'b0, 3'd0, in_base});
+            pio_write(8'h0C, {4'b0, in_sr, out_sr, autopush, autopull});
+            pio_write(8'h14, {3'b0, start_addr});
+            pio_write(8'h04, 8'h06);  // restart + flush, disabled
+            pio_write(8'h04, 8'h01);  // enable
+        end
+    endtask
+
+    task automatic sm_stop(input int sm);
+        begin
+            pio_write(8'h03, sm[7:0]);
+            pio_write(8'h04, 8'h00);
+        end
+    endtask
+
+    task automatic fifo_push32(input int sm, input logic [31:0] word);
+        begin
+            pio_write(8'h03, sm[7:0]);
+            send_frame(8'h0B, 8'd4, word[7:0], word[15:8], word[23:16], word[31:24]);
+            expect_byte(8'h8B, "FIFO_PUSH32 resp");
+            expect_byte(8'h00, "FIFO_PUSH32 len");
+        end
+    endtask
+
+    task automatic fifo_pop32(input int sm, output logic [31:0] word);
+        logic [7:0] b;
+        begin
+            pio_write(8'h03, sm[7:0]);
+            send_frame(8'h0C, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0);
+            expect_byte(8'h8C, "FIFO_POP32 resp");
+            expect_byte(8'h04, "FIFO_POP32 len");
+            uart_recv(b); word[7:0] = b;
+            uart_recv(b); word[15:8] = b;
+            uart_recv(b); word[23:16] = b;
+            uart_recv(b); word[31:24] = b;
+        end
+    endtask
+
+    // ---- SPI slave model (mode 0, returns 0x3C) ----
+    logic [7:0] spi_slave_tx = 8'h3C;
+    logic [7:0] spi_slave_rx = 8'h00;
+    int spi_bit;
+    always @(posedge spi_cs_n) disable spi_capture;
+    always begin : spi_capture
+        @(negedge spi_cs_n);
+        spi_slave_rx = 8'h00;
+        spi_miso = spi_slave_tx[7];
+        for (spi_bit = 7; spi_bit >= 0; spi_bit--) begin
+            @(posedge spi_sck);
+            spi_slave_rx[spi_bit] = spi_mosi;
+            @(negedge spi_sck);
+            if (spi_bit > 0) spi_miso = spi_slave_tx[spi_bit - 1];
+        end
+    end
+
+    // ---- I2C slave model (address 0x50) ----
+    logic [7:0] i2c_written = 8'h00;
+    logic       i2c_got_write = 0;
+    always begin
+        logic [7:0] b;
+        int i;
+        @(negedge sda);
+        if (scl === 1'b1) begin
+            for (i = 7; i >= 0; i--) begin
+                @(posedge scl);
+                b[i] = sda;
+            end
+            @(negedge scl);
+            if (b[7:1] == 7'h50 && b[0] == 1'b0) begin
+                sda_slave_pull = 1;
+                @(negedge scl); sda_slave_pull = 0;
+                for (i = 7; i >= 0; i--) begin
+                    @(posedge scl);
+                    b[i] = sda;
+                end
+                i2c_written = b;
+                i2c_got_write = 1;
+                @(negedge scl); sda_slave_pull = 1;
+                @(negedge scl); sda_slave_pull = 0;
+            end
+        end
+    end
+
+    // ---- JTAG TDO model: returns 0x96, changes on TCK falling edge ----
+    logic [7:0] tdo_pattern = 8'h96;
+    logic [7:0] tdi_captured = 8'h00;
+    int jtag_bit;
+    always begin
+        @(posedge spi_cs_n);  // reuse idle moment between tests as sync point
+    end
+    initial begin
+        forever begin
+            @(negedge uio_out[0]);  // TCK falling: present next TDO bit
+            tdo_pattern = {tdo_pattern[6:0], tdo_pattern[7]};
+            tdo_drive = tdo_pattern[7];
+        end
+    end
+    initial begin
+        forever begin
+            @(posedge uio_out[0]);  // TCK rising: capture TDI
+            tdi_captured = {tdi_captured[6:0], uio_out[1]};
+        end
+    end
+
+    // TB UART receiver for the uart_tx program output on uio[0].
+    task automatic pio_uart_recv(output logic [7:0] b);
+        int i;
+        begin
+            wait (pio_tx == 1'b0);
+            #(BIT_NS/2);
+            if (pio_tx !== 1'b0) begin
+                wait (pio_tx == 1'b0);
+                #(BIT_NS/2);
+            end
+            for (i = 0; i < 8; i++) begin
+                #(BIT_NS);
+                b[i] = pio_tx;
+            end
+            #(BIT_NS);
+        end
+    endtask
+
+    // TB UART sender into uio[3] for the uart_rx program.
+    task automatic pio_uart_send(input logic [7:0] b);
+        int i;
+        begin
+            rx_drive = 1'b0;
+            #(BIT_NS);
+            for (i = 0; i < 8; i++) begin
+                rx_drive = b[i];
+                #(BIT_NS);
+            end
+            rx_drive = 1'b1;
+            #(BIT_NS);
+        end
+    endtask
+
+    logic [31:0] word;
+    logic [7:0]  got8;
+    time t1, t2;
+    logic [31:0] i2c_word;
+    int i;
+
+    initial begin
+        rst_n = 0;
+        #200;
+        rst_n = 1;
+        #1000;
+
+        // PING + PIO mode on.
+        send_frame(8'h01, 8'd0, 8'd0, 8'd0, 8'd0, 8'd0);
+        expect_byte(8'h81, "PING resp");
+        expect_byte(8'h02, "PING len");
+        expect_byte(8'h4F, "PING O");
+        expect_byte(8'h4B, "PING K");
+        write_reg(8'h06, 8'h01);
+
+        // ---- Square wave on pin 6, clkdiv 10 -> period 320 clocks ----
+        load_program("examples/square_wave.hex", 3);
+        sm_start(0, 16'd10, 5'd0, 5'd1, 5'd2, 3'd6, 4'd1, 3'd6, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b1, 1'b0);
+        @(posedge uio_out[6]); t1 = $time;
+        @(posedge uio_out[6]); t2 = $time;
+        check((t2 - t1) == 6400, "square wave period 320 clocks");
+        sm_stop(0);
+
+        // ---- UART TX program on pin 0 ----
+        load_program("examples/uart_tx.hex", 8);
+        sm_start(0, 16'd31, 5'd0, 5'd2, 5'd7, 3'd0, 4'd1, 3'd0, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b1, 1'b0);
+        fork
+            pio_uart_recv(got8);
+            fifo_push32(0, 32'h00000041);
+        join
+        check(got8 === 8'h41, "uart_tx program sends 0x41");
+        sm_stop(0);
+
+        // ---- UART RX program on pin 3 ----
+        load_program("examples/uart_rx.hex", 6);
+        sm_start(0, 16'd31, 5'd0, 5'd0, 5'd5, 3'd0, 4'd1, 3'd0, 4'd1, 3'd3,
+                 1'b0, 1'b0, 1'b1, 1'b1);
+        pio_uart_send(8'h5A);
+        #200000;
+        fifo_pop32(0, word);
+        check(word[31:24] === 8'h5A, "uart_rx program receives 0x5A");
+        sm_stop(0);
+
+        // ---- SPI two-SM transfer ----
+        load_program("examples/spi_master.hex", 14);
+        // spi_cs program goes to a second slot: reload IMEM with both programs
+        // is not possible in one memory, so place spi_cs at address 16.
+        begin
+            logic [15:0] csprog [0:5];
+            $readmemh("examples/spi_cs.hex", csprog);
+            uart_send(8'h0A); uart_send(8'd13); uart_send(8'd16);
+            for (i = 0; i < 6; i++) begin
+                uart_send(csprog[i][7:0]);
+                uart_send(csprog[i][15:8]);
+            end
+            expect_byte(8'h8A, "LOAD_IMEM cs resp");
+            expect_byte(8'h00, "LOAD_IMEM cs len");
+        end
+        sm_start(1, 16'd10, 5'd16, 5'd18, 5'd21, 3'd3, 4'd1, 3'd3, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b1, 1'b0);
+        sm_start(0, 16'd10, 5'd0, 5'd3, 5'd13, 3'd1, 4'd1, 3'd0, 4'd1, 3'd2,
+                 1'b0, 1'b0, 1'b0, 1'b0);
+        fifo_push32(0, 32'hA5000000);
+        #200000;
+        check(spi_slave_rx === 8'hA5, "spi program MOSI byte 0xA5");
+        fifo_pop32(0, word);
+        check(word[7:0] === 8'h3C, "spi program MISO byte 0x3C");
+        sm_stop(0);
+        sm_stop(1);
+
+        // ---- I2C write program: addr 0x50, data 0x77 ----
+        load_program("examples/i2c_write.hex", 28);
+        sm_start(0, 16'd20, 5'd0, 5'd2, 5'd27, 3'd5, 4'd1, 3'd4, 4'd1, 3'd5,
+                 1'b0, 1'b0, 1'b1, 1'b0);
+        i2c_word = 32'b0;
+        i2c_word[0] = 1'b1;
+        for (i = 0; i < 8; i++) i2c_word[1+i] = ~((8'hA0 >> (7-i)) & 1);  // OUT pindirs: 1 = drive low
+        i2c_word[9] = 1'b0;
+        for (i = 0; i < 8; i++) i2c_word[10+i] = ~((8'h77 >> (7-i)) & 1);
+        i2c_word[18] = 1'b0;
+        i2c_word[19] = 1'b1;
+        i2c_word[20] = 1'b0;
+        fifo_push32(0, i2c_word);
+        #400000;
+        check(i2c_got_write === 1'b1, "i2c program write reached slave");
+        check(i2c_written === 8'h77, "i2c program data byte 0x77");
+        fifo_pop32(0, word);
+        check(word[1:0] === 2'b00, "i2c program ACK bits zero");
+        sm_stop(0);
+
+        // ---- JTAG shift: TDI 0xDE, TDO pattern 0x96 ----
+        tdo_pattern = 8'h96;
+        tdo_drive = 1'b1;  // pattern bit 7 presented before first TCK rise
+        tdi_captured = 8'h00;
+        jtag_active = 1;
+        load_program("examples/jtag_shift.hex", 10);
+        sm_start(0, 16'd10, 5'd0, 5'd2, 5'd9, 3'd1, 4'd1, 3'd0, 4'd1, 3'd2,
+                 1'b0, 1'b0, 1'b0, 1'b0);
+        fifo_push32(0, 32'hDE000000);
+        #200000;
+        check(tdi_captured === 8'hDE, "jtag program TDI byte 0xDE");
+        fifo_pop32(0, word);
+        check(word[7:0] === 8'h96, "jtag program TDO byte 0x96");
+        sm_stop(0);
+
+        $display("----");
+        if (errors == 0) $display("ALL %0d V2 CHECKS PASSED", checks);
+        else $display("V2 FAILURES: %0d of %0d checks", errors, checks);
+        $finish;
+    end
+
+    initial begin
+        #300000000;
+        $display("TIMEOUT: testbench watchdog fired");
+        $finish;
+    end
+endmodule
