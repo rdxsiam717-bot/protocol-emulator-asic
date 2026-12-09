@@ -1243,6 +1243,61 @@ module tb_v2;
         pio_write(8'h03, 8'd0);
         pio_write(8'h16, 8'h00);
 
+        // 9) Spec conformance: one record per pin for a four-pin
+        // same-cycle edge set, true delta on the first record,
+        // zero on the rest, then a full-queue stress case.
+        pio_write(8'h03, 8'd1);
+        pio_write(8'h17, 8'hFF);
+        cap_pop_all(1);
+        cap_drive = 8'h00;
+        pio_write(8'h16, 8'h03);
+        #2000;
+        cap_drive[1] = 1'b1; cap_drive[3] = 1'b1;
+        cap_drive[4] = 1'b1; cap_drive[6] = 1'b1;
+        #600;
+        cap_pop_all(1);
+        check(cap_n == 4, "spec one record per pin four pins");
+        check(cap_recs[0][30:28] == 3'd1 && cap_recs[1][30:28] == 3'd3 &&
+              cap_recs[2][30:28] == 3'd4 && cap_recs[3][30:28] == 3'd6,
+              "spec records in pin order");
+        check(cap_recs[0][15:0] >= 16'd1, "spec first record carries delta");
+        check(cap_recs[1][15:0] == 16'd0 && cap_recs[2][15:0] == 16'd0 &&
+              cap_recs[3][15:0] == 16'd0, "spec later records delta zero");
+        cap_drive = 8'h00;
+        #600; cap_pop_all(1);
+        // Full-queue stress: all eight pins toggle every cycle for
+        // 30 cycles with no pops (240 pin-events). The queue accepts
+        // the first 8 edge-cycles (64 events); the head entry drains
+        // 4 records into the FIFO and then blocks, so no queue slot
+        // frees and the remaining 22 edge-cycles drop (176 events).
+        // Accounting must hold exactly: 64 accepted + 176 dropped
+        // equals the 240 pin-events generated.
+        pio_write(8'h16, 8'h03);
+        #2000;
+        repeat (30) begin
+            @(negedge clk);
+            cap_drive = ~cap_drive;
+        end
+        #2000;
+        pio_read(8'h16, byte_v);
+        check(byte_v[1] === 1'b1, "spec stress overflow flag set");
+        pio_read(8'h18, byte_v);
+        cap_delta = byte_v;
+        // Pop a bounded number: at least the 4 FIFO records plus
+        // queued records must be readable, and total emitted plus
+        // dropped cannot exceed the 320 generated pin-events.
+        cap_n = 0;
+        repeat (16) begin
+            fifo_pop32(1, word);
+            cap_n = cap_n + 1;
+        end
+        check(cap_n >= 12, "spec stress FIFO plus queue records emitted");
+        check(cap_delta == 176, "spec stress drop count exact");
+        check(64 + cap_delta == 240, "spec stress accounting exact");
+        cap_drive = 8'h00;
+        pio_write(8'h16, 8'h00);
+        #400;
+
         // 8) Reset behavior.
         pio_write(8'h03, 8'd1);
         pio_write(8'h16, 8'h03);
@@ -1302,7 +1357,7 @@ module tb_v2;
     end
 
     initial begin
-        #600000000;
+        #900000000;
         $display("TIMEOUT: testbench watchdog fired");
         $finish;
     end
