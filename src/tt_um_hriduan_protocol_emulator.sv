@@ -20,9 +20,9 @@
 //   0x0C FIFO_POP32                   -> 8C 04 b0 b1 b2 b3
 //
 // Registers:
-//   0x00 SPI_DIV   SCK = clk / (2 * (div + 1)), default 24
+//   0x00 SPI_DIV   SCK = clk / (2 * (div + 1)), default 29 (1 MHz at 60 MHz)
 //   0x01 SPI_CFG   bit1 = CPHA, bit0 = CPOL, default 0
-//   0x02 I2C_DIV   bit period = 4 * (div + 1) clocks, default 124 (~100 kHz at 50 MHz)
+//   0x02 I2C_DIV   bit period = 4 * (div + 1) clocks, default 149 (100 kHz at 60 MHz)
 //   0x03 GPIO_OUT  bit1 -> uio[7], bit0 -> uio[6]
 //   0x04 STATUS    read-only: bit3 = PIO pin mode, bit2 = I2C busy,
 //                  bit1 = SPI busy, bit0 = UART TX busy
@@ -47,8 +47,8 @@ module tt_um_hriduan_protocol_emulator (
     input  logic       clk,
     input  logic       rst_n
 );
-    // UART divider registers: 434 = 50 MHz / 115200 (reset default),
-    // 521 = 60 MHz / 115200 for the Tiny Tapeout demo board clock.
+    // UART divider registers: 521 = 60 MHz / 115200 (reset default,
+    // the Tiny Tapeout demo board clock); 434 suits a 50 MHz clock.
     // Writes land in a shadow register; the new divider commits only
     // when the UART and command logic are idle, so a divider change
     // never garbles the reply to the write that requested it.
@@ -231,14 +231,14 @@ module tt_um_hriduan_protocol_emulator (
             i2c_addr     <= 7'd0;
             i2c_rw       <= 1'b0;
             i2c_tx       <= 8'd0;
-            reg_spi_div  <= 8'd24;
+            reg_spi_div  <= 8'd29;
             reg_spi_cfg  <= 8'd0;
-            reg_i2c_div  <= 8'd124;
+            reg_i2c_div  <= 8'd149;
             reg_gpio     <= 8'd0;
             reg_pin_mode <= 1'b0;
             for (int i = 0; i < 8; i++) resp[i] <= 8'd0;
-            reg_baud <= 16'd434;
-            reg_baud_shadow <= 16'd434;
+            reg_baud <= 16'd521;
+            reg_baud_shadow <= 16'd521;
             baud_pending <= 1'b0;
         end else begin
             tx_start  <= 1'b0;

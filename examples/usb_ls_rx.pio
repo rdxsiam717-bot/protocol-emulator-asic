@@ -1,20 +1,18 @@
 ; usb_ls_rx: sample a low-speed USB bus on pins D+ (pin 0) and D-
 ; (pin 1), packing 16 two-bit symbols per 32-bit word into the RX
 ; FIFO with autopush. Symbol values: J = 2, K = 1, SE0 = 0.
-;
-; The receiver waits for the first K of SYNC, delays half a symbol,
-; then samples continuously at one sample per 33 state-machine
-; clocks (660 ns at 50 MHz, 550 ns at 60 MHz is wrong for USB; run
-; the state machine clock at 50 MHz, or 60 MHz for an exact
-; 666.7 ns symbol). Autopush emits a word every 16 symbols with no
-; resynchronisation gap, so sampling phase is kept across words.
+; At the 60 MHz demo clock one symbol is 40 state-machine clocks
+; (666.7 ns). The receiver waits for the first K of SYNC, delays
+; half a symbol, then samples continuously (IN with 31 delay plus
+; an 8-clock jump gap). Autopush emits a word every 16 symbols
+; with no resynchronisation gap, so phase is kept across words.
 ; The first sample of a word lands in bits [1:0] (shift right).
 ; Decoding (NRZI, bit unstuffing, CRC) is done by the host tool.
 .program usb_ls_rx
     wait 1 pin 0
-    nop [15]
+    nop [19]
 .wrap_target
 sample:
     in pins, 2 [31]
-    jmp sample
+    jmp sample [7]
 .wrap
