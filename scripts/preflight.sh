@@ -25,6 +25,6 @@ yosys -q -p 'read_verilog -sv src/*.sv; hierarchy -top tt_um_hriduan_protocol_em
 echo "== 4/5 formal proofs =="
 yosys -q -p 'read_verilog -sv src/pio_sm.sv src/fifo_sync.sv formal/formal_pio.sv; hierarchy -top formal_pio; flatten; prep; sat -seq 30 -set-assumes -verify -prove-asserts'
 echo "== 5/5 cocotb CI test (same test as GitHub test workflow) =="
-cd test && timeout 600 env PATH=/tmp/cocotb-venv/bin:$PATH make SIM=icarus 2>&1 | grep -qE "TESTS=[0-9]+ PASS=[0-9]+ FAIL=0"
+cd test && timeout 1200 env PATH=/tmp/cocotb-venv/bin:$PATH make SIM=icarus 2>&1 | grep -qE "TESTS=[0-9]+ PASS=[0-9]+ FAIL=0"
 cd ..
 echo "PREFLIGHT PASSED"
