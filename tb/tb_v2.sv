@@ -629,6 +629,19 @@ module tb_v2;
         sm_stop(0);
         sm_stop(1);
 
+        // ---- IMEM bank 1: square wave loaded at address 32 ----
+        load_program_at("examples/square_wave.hex", 32, 3);
+        pio_write(8'h03, 8'd0);
+        pio_write(8'h15, 8'd1);  // SM0 bank 1
+        sm_start(0, 16'd10, 5'd0, 5'd1, 5'd2, 3'd6, 4'd1, 3'd6, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b0, 1'b0);
+        @(posedge uio_out[6]); t1 = $time;
+        @(posedge uio_out[6]); t2 = $time;
+        check(t2 - t1 == 6400, "bank 1 square wave period 320 clocks");
+        sm_stop(0);
+        pio_write(8'h03, 8'd0);
+        pio_write(8'h15, 8'd0);  // back to bank 0
+
         // ---- JTAG shift: TDI 0xDE, TDO pattern 0x96 ----
         tdo_pattern = 8'h96;
         tdo_drive = 1'b1;  // pattern bit 7 presented before first TCK rise
