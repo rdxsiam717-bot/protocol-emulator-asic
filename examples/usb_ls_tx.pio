@@ -1,0 +1,22 @@
+; USB low-speed (1.5 Mbps) transmitter.
+; Pins: D+ = pin 0, D- = pin 1. Configure out_base = 0, out_count = 2,
+; set_base = 0, set_count = 2, out_shift_right = 1, autopull on,
+; pull threshold 32, clkdiv = 1. The first instruction drives the
+; idle J state so the bus rests correctly before the first packet.
+; The host pushes 32-bit words holding sixteen 2-bit line symbols,
+; least significant symbol first: J = 2 (D- high, D+ low),
+; K = 1 (D+ high, D- low), SE0 = 0 (both low).
+; One symbol takes 33 state machine clocks (OUT with a 31-cycle
+; delay plus one wrap cycle): 660 ns at 50 MHz (within
+; the low-speed tolerance) and exactly 666.7 ns at the 60 MHz demo
+; board clock with clkdiv adjusted by the host tool.
+; NRZI encoding and bit stuffing are done by the host tool, which
+; also builds the SYNC pattern and end-of-packet symbols.
+.program usb_ls_tx
+    set pins, 2
+    mov pindirs, !null
+    pull block
+.wrap_target
+    out pins, 2 [31]
+    nop
+.wrap
