@@ -1,0 +1,8 @@
+; capture_stress: loop pulling a word and pushing it back, generating
+; steady core traffic on the RX FIFO for capture arbitration tests.
+.program capture_stress
+.wrap_target
+    pull block
+    mov isr, osr
+    push block
+.wrap
