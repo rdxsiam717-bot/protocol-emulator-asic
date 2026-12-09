@@ -1,0 +1,52 @@
+; 1-Wire master: reset pulse, presence sample, write one byte,
+; read one bit. Open-drain line: the pin value stays 0 (restart
+; clears pin output) and the program drives the line by
+; switching pindirs; an external pull-up holds the line high
+; when released.
+; Configure: out_base = DQ pin, out_count = 1, set_base = DQ
+; pin, set_count = 1, in_base = DQ pin, out_shift_right = 1,
+; in_shift_right = 1, clkdiv = 60 at 60 MHz (1 us per cycle).
+; Host pushes the byte to write in bits [7:0] (LSB first). The
+; program pushes one RX word: bit 30 = presence sample (0 means
+; a slave answered), bit 31 = read-slot sample (the right
+; shift puts the last sample at bit 31).
+.program onewire
+.wrap_target
+    pull block
+    mov pindirs, !null
+    set y, 14
+rstlow:
+    nop [31]
+    jmp y--, rstlow
+    mov pindirs, null [31]
+    nop [31]
+    in pins, 1
+    set y, 11
+rstwait:
+    nop [31]
+    jmp y--, rstwait
+    set y, 7
+wbit:
+    mov pindirs, !null
+    out x, 1
+    jmp !x, wzero
+    nop [4]
+    mov pindirs, null
+    nop [31]
+    nop [20]
+    jmp y--, wbit
+    jmp read
+wzero:
+    nop [31]
+    nop [25]
+    mov pindirs, null
+    jmp y--, wbit
+read:
+    mov pindirs, !null
+    nop [5]
+    mov pindirs, null
+    nop [8]
+    in pins, 1
+    nop [31]
+    push block
+.wrap

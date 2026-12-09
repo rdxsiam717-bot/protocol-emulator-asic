@@ -1,0 +1,26 @@
+; WS2812 addressable LED transmitter, 24-bit GRB, MSB first.
+; Configure: out_base = data pin, out_count = 1, set_base = data
+; pin, set_count = 1, out_shift_right = 0, clkdiv = 3 at 60 MHz
+; (50 ns per state-machine cycle, 25 cycles per bit = 800 kHz).
+; Bit 1: 16 cycles high (0.80 us), 9 cycles low. Bit 0: 8 cycles
+; high (0.40 us), 17 cycles low. Host pushes one 24-bit GRB word
+; in bits [31:8]. After 24 bits the pin stays low, which is the
+; WS2812 reset latch.
+.program ws2812
+    set pindirs, 1
+    set pins, 0
+.wrap_target
+    pull block
+    set y, 23
+bitloop:
+    out x, 1
+    jmp !x, zero
+    set pins, 1 [15]
+    set pins, 0 [4]
+    jmp next
+zero:
+    set pins, 1 [7]
+    set pins, 0 [12]
+next:
+    jmp y--, bitloop
+.wrap

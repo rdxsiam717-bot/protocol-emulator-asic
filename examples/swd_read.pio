@@ -1,0 +1,45 @@
+; SWD (Serial Wire Debug) read transaction.
+; Pins: SWCLK = set pin, SWDIO = out/in pin. Configure:
+; set_base = SWCLK pin, set_count = 1, out_base = SWDIO pin,
+; out_count = 1, in_base = SWDIO pin, out_shift_right = 0,
+; in_shift_right = 1, clkdiv = 30 at 60 MHz (500 ns cycle).
+; Host pushes the 8-bit packet header in bits [31:24] (start,
+; APnDP, RnW, A2, A3, parity, stop, park, LSB first). The
+; program clocks the header out, releases SWDIO for the
+; turnaround, then reads 3 ACK bits, 32 data bits and 1 parity
+; bit, pushing each field to the RX FIFO (ACK first, in bits
+; [31:29] after the right shift; data in bits [31:0] with the
+; first-received bit at bit 0 after 32 shifts... see host tool).
+.program swd_read
+    set pindirs, 1
+    mov pindirs, !null
+.wrap_target
+    pull block
+    set y, 7
+hdr:
+    out pins, 1
+    set pins, 1 [1]
+    set pins, 0 [1]
+    jmp y--, hdr
+    mov pindirs, null
+    set pins, 1 [1]
+    set pins, 0 [1]
+    set y, 2
+ack:
+    set pins, 1 [1]
+    in pins, 1
+    set pins, 0 [1]
+    jmp y--, ack
+    push block
+    set y, 31
+data:
+    set pins, 1 [1]
+    in pins, 1
+    set pins, 0 [1]
+    jmp y--, data
+    push block
+    set pins, 1 [1]
+    in pins, 1
+    set pins, 0 [1]
+    push block
+.wrap

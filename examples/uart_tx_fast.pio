@@ -1,0 +1,18 @@
+; UART transmitter, 8N1, LSB first, 13 state-machine cycles per
+; bit (one delay less than uart_tx). Configure: out_base = TX
+; pin, out_count = 1, set_base = TX pin, set_count = 1,
+; out_shift_right = 1, clkdiv = 10 at 60 MHz: 13 * 10 = 130
+; clocks per bit = 461538 baud (460800 target, 0.16% fast).
+; Host pushes one byte per FIFO word, byte in bits [7:0].
+.program uart_tx_fast
+    set pindirs, 1
+    set pins, 1
+.wrap_target
+    pull block
+    set x, 7
+    set pins, 0 [12]
+bitloop:
+    out pins, 1 [5]
+    jmp x--, bitloop [6]
+    set pins, 1 [12]
+.wrap
