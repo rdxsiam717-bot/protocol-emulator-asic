@@ -44,6 +44,26 @@ module tb_v2;
 
     // Capture tests drive the pins directly through cap_drive so
     // the protocol models above cannot override the stimulus.
+    logic        ow_active = 0;
+    logic        ow_pull = 0;
+    wire         ow_line = uio_oe[0] ? 1'b0 : (ow_pull ? 1'b0 : 1'b1);
+    logic        swd_active = 0;
+    logic        swd_bit = 1;
+    logic        ws_active = 0;
+    int          ws_t0 = 0;
+    int          ws_count = 0;
+    logic [23:0] ws_word = 0;
+    always @(uio_out[6]) begin
+        if (ws_active) begin
+            if (uio_out[6]) ws_t0 = $time;
+            else if (ws_t0 != 0) begin
+                ws_word = {ws_word[22:0], ($time - ws_t0) > 600};
+                ws_count++;
+                ws_t0 = 0;
+            end
+        end
+    end
+
     logic        cap_mode = 0;
     logic  [7:0] cap_drive = 8'h00;
 
@@ -51,8 +71,8 @@ module tb_v2;
         if (cap_mode) begin
             uio_in = cap_drive;
         end else begin
-            uio_in[0] = ps2_active ? ps2_data : (spi_slave_active ? tb_sck : 1'b0);
-            uio_in[1] = ps2_active ? ps2_clk : (spi_slave_active ? tb_mosi : 1'b0);
+            uio_in[0] = ow_active ? ow_line : (ps2_active ? ps2_data : (spi_slave_active ? tb_sck : 1'b0));
+            uio_in[1] = swd_active ? swd_bit : (ps2_active ? ps2_clk : (spi_slave_active ? tb_mosi : 1'b0));
             uio_in[2] = jtag_active ? tdo_drive : spi_miso;
             uio_in[3] = spi_slave_active ? tb_cs_n : rx_drive;
             uio_in[4] = scl;
@@ -336,6 +356,21 @@ module tb_v2;
     // USB symbol-interval monitor: records every pin-change
     // interval while enabled and flags any that is not a whole
     // number of 666.7 ns symbols.
+    // SE0 duration monitor for the ACK test: records the longest
+    // both-low interval on D+/D- while ack_active is set.
+    logic        ack_active = 0;
+    int          se0_start = 0;
+    int          se0_max = 0;
+    always @(uio_out[1:0]) begin
+        if (ack_active) begin
+            if (uio_out[1:0] == 2'b00) se0_start = $time;
+            else if (se0_start != 0) begin
+                if ($time - se0_start > se0_max) se0_max = $time - se0_start;
+                se0_start = 0;
+            end
+        end
+    end
+
     always @(uio_out[1] or uio_out[0]) begin
         if (usb_mon_on) begin
             usb_mon_cnt = usb_mon_cnt + 1;
@@ -639,6 +674,43 @@ module tb_v2;
         sm_stop(0);
         sm_stop(1);
 
+        // ---- Cross-bank concurrency: SM0 I2C (bank 0) + SM1 UART (bank 1) ----
+        // i2c_write (28 words) and uart_tx (8 words) total 36 words,
+        // more than one 32-word bank. The bank bit is per state
+        // machine, so SM0 runs i2c_write from bank 0 while SM1 runs
+        // uart_tx from bank 1 at the same time.
+        load_program("examples/i2c_write.hex", 28);
+        load_program_at("examples/uart_tx.hex", 32, 8);
+        sm_start(0, 16'd20, 5'd0, 5'd2, 5'd27, 3'd5, 4'd1, 3'd4, 4'd1, 3'd5,
+                 1'b0, 1'b0, 1'b1, 1'b0);
+        pio_write(8'h03, 8'd1);   // select SM1
+        pio_write(8'h15, 8'd1);   // SM1 bank = 1
+        sm_start(1, 16'd37, 5'd0, 5'd2, 5'd7, 3'd0, 4'd1, 3'd0, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b1, 1'b0);
+        i2c_word = 32'b0;
+        i2c_word[0] = 1'b1;
+        for (i = 0; i < 8; i++) i2c_word[1+i] = ~((8'hA0 >> (7-i)) & 1);
+        i2c_word[9] = 1'b0;
+        for (i = 0; i < 8; i++) i2c_word[10+i] = ~((8'h77 >> (7-i)) & 1);
+        i2c_word[18] = 1'b0;
+        i2c_word[19] = 1'b1;
+        i2c_word[20] = 1'b0;
+        fork
+            pio_uart_recv(got8);
+            begin
+                fifo_push32(0, i2c_word);
+                fifo_push32(1, 32'h00000041);
+            end
+        join
+        #400000;
+        check(got8 === 8'h41, "cross-bank uart_tx byte 0x41");
+        check(i2c_got_write === 1'b1, "cross-bank i2c write reached slave");
+        check(i2c_written === 8'h77, "cross-bank i2c data byte 0x77");
+        sm_stop(0);
+        sm_stop(1);
+        pio_write(8'h03, 8'd1);
+        pio_write(8'h15, 8'd0);   // SM1 back to bank 0
+
         // ---- USB low-speed loopback at 60 MHz: SM0 TX, SM1 RX ----
         // Golden vectors come from tools/usb_golden.py, an independent
         // USB-spec implementation, not from the packet generator.
@@ -759,6 +831,204 @@ module tb_v2;
         check(usb_ok, "usb full packet loopback matches golden vectors");
         sm_stop(0);
         sm_stop(1);
+
+        // ---- USB ACK handshake packet (published waveform) ----
+        // ACK = SYNC + PID 0xD2 + EOP, no data and no CRC. Symbols
+        // computed from the USB specification: KJKJKJKK then PID
+        // bits 0,1,0,0,1,0,1,1 NRZI-encoded, then SE0 SE0 J.
+        // Low-speed idle J is D- high and D+ low (pins value 2).
+        load_program("examples/usb_ls_rx.hex", 4);
+        load_program_at("examples/usb_ls_tx.hex", 4, 19);
+        sm_start(1, 16'd1, 5'd0, 5'd2, 5'd3,
+                 3'd0, 4'd1, 3'd0, 4'd1, 3'd0,
+                 1'b0, 1'b1, 1'b0, 1'b1);
+        pio_write(8'h03, 8'd0);
+        fifo_push32(0, 32'h00005999);
+        fifo_push32(0, 32'h0000569a);
+        fifo_push32(0, 32'h0000aaa0);
+        fifo_push32(0, 32'h0000aaaa);
+        pio_write(8'h03, 8'd0);
+        pio_write(8'h05, 8'd1);
+        pio_write(8'h06, 8'd0);
+        pio_write(8'h07, 8'd6);
+        pio_write(8'h08, 8'd22);
+        pio_write(8'h09, {1'b0, 4'd2, 3'd0});
+        pio_write(8'h0A, {1'b0, 4'd2, 3'd0});
+        pio_write(8'h0B, {2'b0, 3'd0, 3'd0});
+        pio_write(8'h0C, {4'b0, 1'b0, 1'b1, 1'b0, 1'b1});
+        pio_write(8'h14, 8'd4);
+        pio_write(8'h04, 8'h02);  // restart, no flush
+        ack_active = 1;
+        se0_max = 0;
+        pio_write(8'h04, 8'h01);  // enable
+        #100000;
+        ack_active = 0;
+        check(uio_out[1:0] === 2'b10, "usb idle J is D- high D+ low");
+        check(se0_max >= 1200 && se0_max <= 1450, "usb EOP SE0 lasts two symbol times");
+        fifo_pop32(1, word);
+        check(word === 32'h569a5999, "usb ACK SYNC+PID symbols received");
+        fifo_pop32(1, word);
+        check(word[7:0] === 8'hA0, "usb ACK EOP SE0 SE0 J received");
+        sm_stop(0);
+        sm_stop(1);
+
+        // ---- UART baud rates by program constants only ----
+        // 9600 baud: uart_tx program, clkdiv 446 -> bit = 14*446 =
+        // 6244 clocks = 104067 ns -> 9609 baud (0.10% fast).
+        load_program("examples/uart_tx.hex", 8);
+        sm_start(0, 16'd446, 5'd0, 5'd2, 5'd7, 3'd0, 4'd1, 3'd0, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b1, 1'b0);
+        fork
+            begin
+                @(negedge uio_out[0]); t1 = $time;
+                @(posedge uio_out[0]); t2 = $time;
+            end
+            fifo_push32(0, 32'h000000FF);
+        join
+        check(t2 - t1 >= 103000 && t2 - t1 <= 105100, "uart 9600 start bit period");
+        $display("MEASURED uart 9600: bit %0d ns, baud %0d", t2 - t1, 1000000000 / (t2 - t1));
+        sm_stop(0);
+
+        // 460800 baud: uart_tx_fast program (13 cycles per bit),
+        // clkdiv 10 -> bit = 130 clocks = 2167 ns -> 461538 baud.
+        load_program("examples/uart_tx_fast.hex", 8);
+        sm_start(0, 16'd10, 5'd0, 5'd2, 5'd7, 3'd0, 4'd1, 3'd0, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b1, 1'b0);
+        fork
+            begin
+                @(negedge uio_out[0]); t1 = $time;
+                @(posedge uio_out[0]); t2 = $time;
+            end
+            fifo_push32(0, 32'h000000FF);
+        join
+        check(t2 - t1 >= 2100 && t2 - t1 <= 2250, "uart 460800 start bit period");
+        $display("MEASURED uart 460800: bit %0d ns, baud %0d", t2 - t1, 1000000000 / (t2 - t1));
+        sm_stop(0);
+
+        // ---- WS2812 program: GRB 0xA5C33C ----
+        load_program("examples/ws2812.hex", 12);
+        sm_start(0, 16'd3, 5'd0, 5'd2, 5'd11, 3'd6, 4'd1, 3'd6, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b0, 1'b0);
+        ws_count = 0;
+        ws_word = 0;
+        ws_active = 1;
+        fifo_push32(0, 32'hA5C33C00);
+        #100000;
+        ws_active = 0;
+        check(ws_count === 24, "ws2812 sent 24 bits");
+        check(ws_word === 24'hA5C33C, "ws2812 GRB word 0xA5C33C");
+        sm_stop(0);
+
+        // ---- SWD read program: DP read, ACK OK, data 0x12345678 ----
+        load_program("examples/swd_read.hex", 27);
+        sm_start(0, 16'd30, 5'd0, 5'd2, 5'd26, 3'd1, 4'd1, 3'd0, 4'd1, 3'd1,
+                 1'b0, 1'b0, 1'b0, 1'b1);
+        swd_active = 1;
+        swd_bit = 1;
+        fork
+            begin : swd_target
+                int hc;
+                logic [7:0] hdr;
+                logic [35:0] resp;
+                hc = 0;
+                hdr = 8'h00;
+                while (hc < 8) begin
+                    @(posedge uio_out[0]);
+                    if (uio_oe[1]) begin
+                        hdr[hc] = uio_out[1];
+                        hc++;
+                    end
+                end
+                check(hdr === 8'hA5, "swd header byte 0xA5");
+                @(posedge uio_out[0]);  // turnaround clock
+                resp = {1'b1, 32'h12345678, 3'b001};
+                for (hc = 0; hc < 36; hc++) begin
+                    @(negedge uio_out[0]);
+                    swd_bit = resp[hc];
+                end
+            end
+            fifo_push32(0, 32'hA5000000);
+        join
+        #300000;
+        swd_active = 0;
+        fifo_pop32(0, word);
+        check(word === 32'h20000000, "swd ACK bits 001");
+        fifo_pop32(0, word);
+        check(word === 32'h12345678, "swd data word 0x12345678");
+        fifo_pop32(0, word);
+        check(word === 32'h80000000, "swd parity bit one");
+        sm_stop(0);
+
+        // ---- 1-Wire program: reset, presence, write 0xCC, read 1 ----
+        load_program("examples/onewire.hex", 32);
+        sm_start(0, 16'd60, 5'd0, 5'd0, 5'd31, 3'd0, 4'd1, 3'd0, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b1, 1'b1);
+        ow_active = 1;
+        ow_pull = 0;
+        fork
+            begin : ow_slave
+                int t0;
+                int tslot;
+                int bc;
+                logic [7:0] wbyte;
+                // Reset: master holds the line low for at least
+                // 480 us (1-Wire spec tRSTL >= 480 us).
+                @(posedge uio_oe[0]);
+                t0 = $time;
+                @(negedge uio_oe[0]);
+                check($time - t0 >= 480000 && $time - t0 <= 960000,
+                      "onewire reset low 480-960 us");
+                // Presence: slave answers 30 us after release and
+                // holds low 120 us (spec: starts 15-60 us after
+                // release, lasts 60-240 us). The master samples
+                // inside that window; assert the line is low at
+                // the sample point on the waveform itself.
+                #30000;
+                ow_pull = 1;
+                #40000;
+                check(ow_line === 1'b0, "onewire line low at presence sample");
+                #80000;
+                ow_pull = 0;
+                // Write slots: LSB first. Write-1 slot: low
+                // 1-15 us. Write-0 slot: low 60-120 us. Slot
+                // period 60-120 us, recovery at least 1 us.
+                wbyte = 8'h00;
+                tslot = 0;
+                for (bc = 0; bc < 8; bc++) begin
+                    @(posedge uio_oe[0]);
+                    if (tslot != 0)
+                        check($time - tslot >= 60000 && $time - tslot <= 130000,
+                              "onewire write slot period 60-120 us");
+                    tslot = $time;
+                    t0 = $time;
+                    @(negedge uio_oe[0]);
+                    if ($time - t0 < 20000) begin
+                        check($time - t0 >= 1000, "onewire write-1 low at least 1 us");
+                        wbyte[bc] = 1'b1;
+                    end else begin
+                        check($time - t0 >= 60000 && $time - t0 <= 120000,
+                              "onewire write-0 low 60-120 us");
+                        wbyte[bc] = 1'b0;
+                    end
+                end
+                check(wbyte === 8'hCC, "onewire wrote byte 0xCC LSB first");
+                // Read slot: master pulls low 1-15 us, releases,
+                // samples within 15 us. Slave leaves the line
+                // high, so the waveform sample reads 1.
+                @(posedge uio_oe[0]);
+                t0 = $time;
+                @(negedge uio_oe[0]);
+                check($time - t0 >= 1000 && $time - t0 <= 15000,
+                      "onewire read slot low 1-15 us");
+                #10000;
+                check(ow_line === 1'b1, "onewire line high at read sample");
+            end
+            fifo_push32(0, 32'h000000CC);
+        join
+        #600000;
+        ow_active = 0;
+        fifo_pop32(0, word);  // drain; waveform checks above are the asserts
+        sm_stop(0);
 
         // ---- JTAG shift: TDI 0xDE, TDO pattern 0x96 ----
         tdo_pattern = 8'h96;
@@ -899,9 +1169,11 @@ module tb_v2;
         cap_drive[0] = 1'b0;
         #400; cap_pop_all(1);
 
-        // 6) Overflow: 12 toggles without popping (FIFO depth 4).
+        // 6) Overflow: 24 toggles without popping. The RX FIFO
+        // holds 4 records and the capture queue holds 8 edge
+        // cycles, so the later toggles drop.
         pio_write(8'h16, 8'h03);
-        for (i = 0; i < 12; i++) begin
+        for (i = 0; i < 24; i++) begin
             cap_drive[0] = ~cap_drive[0];
             #200;
         end
