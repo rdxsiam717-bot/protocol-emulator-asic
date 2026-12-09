@@ -64,7 +64,12 @@ module formal_capture (
     logic        base_set;
     logic        base_from_ctr;
     logic [31:0] recon_time;    // reconstructed time since enable base
-    logic [7:0]  pend_shadow;
+    // Shadow queue mirroring the DUT capture queue (depth 8).
+    logic [7:0]  sh_mask [0:7];
+    logic [31:0] sh_abs [0:7];
+    logic [2:0]  sh_head, sh_tail;
+    logic [3:0]  sh_count;
+    logic [7:0]  sh_head_mask;
     logic [31:0] edge_abs [0:7];
     logic [7:0]  n_edges, n_emitted, n_dropped;
     logic [7:0]  drops_prev;
@@ -77,7 +82,8 @@ module formal_capture (
             base_set <= 1'b0;
             base_from_ctr <= 1'b0;
             recon_time <= 32'd0;
-            pend_shadow <= 8'd0;
+            sh_head <= 3'd0; sh_tail <= 3'd0; sh_count <= 4'd0;
+            sh_head_mask <= 8'd0;
             n_edges <= 8'd0; n_emitted <= 8'd0; n_dropped <= 8'd0;
             drops_prev <= 8'd0;
             for (k = 0; k < 8; k++) edge_abs[k] <= 32'd0;
@@ -87,7 +93,8 @@ module formal_capture (
             base_set <= 1'b0;
             base_from_ctr <= 1'b1;
             recon_time <= 32'd0;
-            pend_shadow <= 8'd0;
+            sh_head <= 3'd0; sh_tail <= 3'd0; sh_count <= 4'd0;
+            sh_head_mask <= 8'd0;
             n_edges <= 8'd0; n_emitted <= 8'd0; n_dropped <= 8'd0;
         end else begin
             prev_mon <= mon;
@@ -104,29 +111,46 @@ module formal_capture (
                 base_set <= 1'b1;
             end
             begin : shadow_count
+                // Mirror the DUT queue: one entry per edge cycle,
+                // dropped whole when the queue is full and no pop
+                // frees a slot this cycle.
                 logic [7:0] ecnt;
-                logic [7:0] dcnt;
-                ecnt = 8'd0; dcnt = 8'd0;
-                for (k = 0; k < 8; k++) begin
-                    if (edges[k] && init_cnt == 2'd3) begin
+                logic sh_pop, sh_push;
+                logic [7:0] sh_hm_after;
+                ecnt = 8'd0;
+                sh_hm_after = sh_head_mask & ~(8'd1 << cap_data[30:28]);
+                sh_pop = (cap_push && !cap_data[31]) && (sh_hm_after == 8'd0);
+                sh_push = (edges != 8'd0) && (init_cnt == 2'd3)
+                          && ((sh_count < 4'd8) || sh_pop);
+                for (k = 0; k < 8; k++)
+                    if (edges[k] && init_cnt == 2'd3) // DUT fresh-enable cycle (init_cnt==2) latches no edges; count from the next cycle
                         ecnt = ecnt + 8'd1;
-                        if (pend_shadow[k] && !(cap_push && !cap_data[31]
-                            && cap_data[30:28] == k[2:0])) begin
-                            dcnt = dcnt + 8'd1;
-                        end else begin
-                            pend_shadow[k] <= 1'b1;
-                            edge_abs[k] <= abs_cycles;
-                        end
+                n_edges <= n_edges + ecnt;
+                if ((edges != 8'd0) && (init_cnt == 2'd3) && !sh_push)
+                    n_dropped <= n_dropped + ecnt;
+                if (sh_push) begin
+                    sh_mask[sh_tail] <= edges;
+                    sh_abs[sh_tail] <= abs_cycles;
+                    sh_tail <= sh_tail + 3'd1;
+                    if (sh_count == 4'd0) sh_head_mask <= edges;
+                end
+                if (cap_push && !cap_data[31]) begin
+                    n_emitted <= n_emitted + 8'd1;
+                    recon_time <= recon_time + {16'd0, cap_data[15:0]};
+                    sh_head_mask <= sh_hm_after;
+                    if (sh_pop) begin
+                        sh_head <= sh_head + 3'd1;
+                        if (sh_count > 4'd1)
+                            sh_head_mask <= sh_mask[sh_head + 3'd1];
+                        else if (sh_push)
+                            sh_head_mask <= edges;
                     end
                 end
-                n_edges   <= n_edges + ecnt;
-                n_dropped <= n_dropped + dcnt;
-            end
-            if (cap_push && !cap_data[31]) begin
-                n_emitted <= n_emitted + 8'd1;
-                if (!edges[cap_data[30:28]])
-                    pend_shadow[cap_data[30:28]] <= 1'b0;
-                recon_time <= recon_time + {16'd0, cap_data[15:0]};
+                case ({sh_push, sh_pop})
+                    2'b10: sh_count <= sh_count + 4'd1;
+                    2'b01: sh_count <= sh_count - 4'd1;
+                    default: sh_count <= sh_count;
+                endcase
             end
             // Pending records wait while the FIFO is full; the DUT
             // drops only a new edge on a pin still pending.
@@ -139,7 +163,19 @@ module formal_capture (
     logic [7:0] pend_count;
     always_comb begin
         pend_count = 8'd0;
-        for (k = 0; k < 8; k++) pend_count = pend_count + {5'd0, pend_shadow[k]};
+        for (k = 0; k < 8; k++)
+            pend_count = pend_count + {5'd0, sh_head_mask[k]};
+        for (k = 1; k < 8; k++)
+            if (k[3:0] < sh_count)
+                pend_count = pend_count
+                    + {5'd0, sh_mask[sh_head + k[2:0]][0]}
+                    + {5'd0, sh_mask[sh_head + k[2:0]][1]}
+                    + {5'd0, sh_mask[sh_head + k[2:0]][2]}
+                    + {5'd0, sh_mask[sh_head + k[2:0]][3]}
+                    + {5'd0, sh_mask[sh_head + k[2:0]][4]}
+                    + {5'd0, sh_mask[sh_head + k[2:0]][5]}
+                    + {5'd0, sh_mask[sh_head + k[2:0]][6]}
+                    + {5'd0, sh_mask[sh_head + k[2:0]][7]};
     end
 
     // P1: arbitration safety.
@@ -152,7 +188,7 @@ module formal_capture (
         end
         // P4: emitted event pin was pending.
         if (cap_push && !cap_data[31])
-            assert (pend_shadow[cap_data[30:28]]);
+            assert (sh_head_mask[cap_data[30:28]]);
     end
 
     // P2: accounting identity (one-cycle shadow lag allowed).
@@ -175,7 +211,7 @@ module formal_capture (
         end else begin
             chk_p5 <= cap_push && !cap_data[31];
             if (cap_push && !cap_data[31])
-                chk_abs <= edge_abs[cap_data[30:28]];
+                chk_abs <= sh_abs[sh_head];
         end
     end
     always @(posedge clk) if (rst_seq_n && chk_p5) begin
