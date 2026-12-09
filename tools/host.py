@@ -250,3 +250,148 @@ def main(argv=None):
 
 if __name__ == "__main__":
     sys.exit(main())
+
+
+# ---- USB low-speed packet helpers -------------------------------------
+# Line symbols: J = 2 (D- high, D+ low), K = 1, SE0 = 0.
+USB_J, USB_K, USB_SE0 = 2, 1, 0
+
+
+def usb_crc16(data):
+    crc = 0xFFFF
+    for byte in data:
+        for i in range(8):
+            bit = (byte >> i) & 1
+            top = (crc >> 15) & 1
+            crc = ((crc << 1) & 0xFFFF)
+            if bit ^ top:
+                crc ^= 0x8005
+    return crc ^ 0xFFFF
+
+
+def usb_crc5(token_bits):
+    crc = 0x1F
+    for bit in token_bits:
+        top = (crc >> 4) & 1
+        crc = ((crc << 1) & 0x1F)
+        if bit ^ top:
+            crc ^= 0x05
+    return crc ^ 0x1F
+
+
+def usb_encode_packet(pid, payload):
+    """Return the symbol list for one packet: SYNC, PID, payload, CRC, EOP."""
+    bits = []
+    for byte in [pid] + list(payload):
+        bits += [(byte >> i) & 1 for i in range(8)]
+    crc = usb_crc16(payload)
+    bits += [(crc >> (15 - i)) & 1 for i in range(16)]
+    symbols = [USB_K, USB_J, USB_K, USB_J, USB_K, USB_J, USB_K, USB_K]
+    state = USB_K
+    ones = 0
+    for bit in bits:
+        if bit == 1:
+            ones += 1
+        else:
+            state = USB_J if state == USB_K else USB_K
+            ones = 0
+        symbols.append(state)
+        if ones == 6:
+            state = USB_J if state == USB_K else USB_K
+            symbols.append(state)
+            ones = 0
+    symbols += [USB_SE0, USB_SE0, USB_J]
+    return symbols
+
+
+def usb_pack_symbols(symbols):
+    words = []
+    for i in range(0, len(symbols), 16):
+        word = 0
+        for j, sym in enumerate(symbols[i:i + 16]):
+            word |= sym << (2 * j)
+        words.append(word)
+    return words
+
+
+def usb_decode_samples(samples):
+    """samples: list of 2-bit line symbols (J = 2, K = 1, SE0 = 0),
+    one per bit time, as pushed by the receiver program.
+    Returns (pid, payload, crc_ok) or None when no SYNC is found."""
+    states = list(samples)
+    sync = [USB_K, USB_J, USB_K, USB_J, USB_K, USB_J, USB_K, USB_K]
+    start = None
+    for i in range(len(states) - 8):
+        if states[i:i + 8] == sync:
+            start = i + 8
+            break
+    if start is None:
+        return None
+    bits = []
+    prev = USB_K
+    ones = 0
+    for state in states[start:]:
+        if state == USB_SE0:
+            break
+        bit = 1 if state == prev else 0
+        prev = state
+        if ones == 6:
+            ones = 0
+            continue
+        bits.append(bit)
+        ones = ones + 1 if bit == 1 else 0
+    if len(bits) < 24:
+        return None
+    pid = sum(b << j for j, b in enumerate(bits[0:8]))
+    payload = bytes(
+        sum(b << j for j, b in enumerate(bits[i:i + 8]))
+        for i in range(8, len(bits) - 16, 8))
+    crc_bits = bits[len(bits) - 16:]
+    crc_rx = sum(b << (15 - j) for j, b in enumerate(crc_bits))
+    return pid, payload, crc_rx == usb_crc16(payload)
+
+
+# ---- Timestamped edge capture helpers ----
+
+CAP_CFG = 0x16
+CAP_MASK = 0x17
+CAP_DROPS = 0x18
+
+
+def capture_configure(dev, sm, mask=0xFF, polarity=0, enable=True,
+                      reset_counter=True):
+    """polarity: 0 both edges, 1 rising only, 2 falling only."""
+    dev.pio_write(0x03, sm)
+    dev.pio_write(CAP_MASK, mask & 0xFF)
+    cfg = (1 if enable else 0) | (2 if reset_counter else 0) | ((polarity & 3) << 3)
+    dev.pio_write(CAP_CFG, cfg)
+
+
+def capture_disable(dev, sm):
+    dev.pio_write(0x03, sm)
+    dev.pio_write(CAP_CFG, 0)
+
+
+def capture_status(dev, sm):
+    dev.pio_write(0x03, sm)
+    cfg = dev.pio_read(CAP_CFG)
+    drops = dev.pio_read(CAP_DROPS)
+    return {"enabled": bool(cfg & 1), "overflow": bool(cfg & 2),
+            "drops": drops}
+
+
+def capture_decode(records):
+    """Turn raw RX FIFO words into (absolute_cycle, pin, rising) events.
+
+    Gap records add 65536 cycles times their coalesced wrap count. Deltas are modular 16-bit values, so
+    absolute time is exact while gaps are present in the stream.
+    """
+    events = []
+    t = 0
+    for w in records:
+        if w & 0x80000000:
+            t += 65536 * max(1, w & 0xFF)
+        else:
+            t += w & 0xFFFF
+            events.append((t, (w >> 28) & 0x7, bool(w & 0x08000000)))
+    return events
