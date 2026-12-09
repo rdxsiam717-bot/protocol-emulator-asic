@@ -305,10 +305,13 @@ def usb_encode_packet(pid, payload):
 
 
 def usb_pack_symbols(symbols):
+    # Eight symbols per word: the transmitter program pulls once per
+    # word and the pull tick is part of the symbol timing, so every
+    # symbol lasts exactly 40 clocks at 60 MHz with no boundary tick.
     words = []
-    for i in range(0, len(symbols), 16):
+    for i in range(0, len(symbols), 8):
         word = 0
-        for j, sym in enumerate(symbols[i:i + 16]):
+        for j, sym in enumerate(symbols[i:i + 8]):
             word |= sym << (2 * j)
         words.append(word)
     return words

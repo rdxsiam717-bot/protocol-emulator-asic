@@ -71,6 +71,7 @@ def assemble(text):
     lines = text.splitlines()
     # Pass 1: collect labels and raw instructions.
     addr = 0
+    origin = 0
     for lineno, line in enumerate(lines, 1):
         line = re.sub(r";.*$", "", line)
         line = re.sub(r"//.*$", "", line)
@@ -79,6 +80,12 @@ def assemble(text):
             continue
         if line.startswith(".program"):
             program_name = line.split()[1]
+            continue
+        if line.startswith(".origin"):
+            origin = parse_int(line.split()[1], f"line {lineno}")
+            if not 0 <= origin <= 31:
+                raise AsmError(f"line {lineno}: origin {origin} out of range")
+            addr = origin
             continue
         if line == ".wrap_target":
             wrap_target = addr
@@ -108,13 +115,13 @@ def assemble(text):
             raise AsmError(f"line {lineno}: unknown instruction '{mnemonic}'")
         raw.append((lineno, mnemonic, operand.strip(), delay))
         addr += 1
-        if addr > 32:
-            raise AsmError("program exceeds 32 instructions")
+        if addr - origin > 32 or addr > 32:
+            raise AsmError("program exceeds 32 instructions or crosses bank end")
 
     if wrap is None:
         wrap = addr - 1
     if wrap_target is None:
-        wrap_target = 0
+        wrap_target = origin
 
     # Pass 2: encode.
     words = []
