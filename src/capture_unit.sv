@@ -1,60 +1,59 @@
-// Timestamped edge-capture unit (mini logic-analyzer mode).
+// Timestamped edge-capture unit, arrival-ordered queue variant.
 //
-// One unit per state machine. While enabled it watches the monitored pin
-// byte (already synchronized and latency-compensated by the parent block),
-// detects rising and falling edges on masked pins, and emits one 32-bit
-// record per event into the SM RX FIFO:
+// Same interface and record format as capture_unit.sv. Edges are
+// stored in detection order: one queue entry per cycle with edges,
+// holding {epoch, timestamp, pin mask, direction mask}. The head
+// entry drains in pin order, one record per cycle; the first record
+// of an entry carries the true delta from the previous event and
+// the rest carry zero, exactly as the age-key design. Gap records
+// coalesce whole counter wraps ahead of the head entry's events.
 //
-//   event record: [31]=0, [30:28]=pin index, [27]=direction (1=rising),
-//                 [26:16]=0, [15:0]=delta cycles since previous event
-//   gap record:   [31]=1, [30:0]=0  (one full counter wrap elapsed)
-//
-// The timestamp is latched at edge detection, never at emit time, so a
-// record delayed by core FIFO traffic still carries the true delta.
-// Simultaneous edges emit in pin order; the first carries the true delta
-// and the rest carry zero. An edge that cannot be stored (same pin still
-// pending, or FIFO full at emit time) increments the drop counter and
-// sets the sticky overflow flag. Capture never stalls the core: it only
-// emits in cycles where the core is not pushing.
+// Differences from the age-key design: a pin may edge again while
+// an earlier edge is still queued (the queue keeps both, the
+// age-key design dropped the second), and the pending limit is
+// eight edge-cycles (up to 64 pin events) instead of eight pins.
+// The 31-wrap epoch limit is unchanged: entries must drain within
+// 31 counter wraps (33.9 ms at 60 MHz) for epoch differences to
+// stay exact, and the host drains twelve records in about 15 ms.
 
 module capture_unit #(
-    parameter int TS_W = 16
+    parameter int TS_W = 16,
+    parameter int QDEPTH = 8
 ) (
     input  logic        clk,
     input  logic        rst_n,
     input  logic        enable,
     input  logic [7:0]  mask,
-    input  logic [1:0]  polarity,   // 00 both, 01 rising, 10 falling, 11 both
+    input  logic [1:0]  polarity,
     input  logic        clear_stats,
     input  logic        ctr_reset,
-    input  logic [7:0]  mon,        // monitored pins (synchronized)
-    input  logic [TS_W-1:0] ts,     // free-running timestamp counter
-    input  logic        ts_wrap,    // pulse on counter wrap
-    input  logic        core_push,  // core pushes RX FIFO this cycle
+    input  logic [7:0]  mon,
+    input  logic [TS_W-1:0] ts,
+    input  logic        ts_wrap,
+    input  logic        core_push,
     input  logic        rx_full,
     output logic        cap_push,
     output logic [31:0] cap_data,
     output logic        overflow,
     output logic [7:0]  drop_count
 );
-    logic [7:0] prev;
-    logic [7:0] pend_mask;
-    logic [7:0] pend_dir;
-    logic [TS_W-1:0] pend_ts [0:7];
-    logic [TS_W-1:0] last_ts;
-    logic [4:0] epoch;        // increments on every counter wrap
-    logic [4:0] last_epoch;   // epoch of last_ts
-    logic [4:0] pend_epoch [0:7];
-    // Emit order compares true detection timestamps: the age key
-    // {pend_epoch - last_epoch, pend_ts} orders pending records
-    // exactly within the 31-wrap pending limit (33.9 ms at 60 MHz;
-    // the host drains twelve records in about 15 ms at 115200
-    // baud, inside that). A sequence-number ordering was tried
-    // first and formal verification at a small counter width found
-    // its wrap breaking the order, so the timestamp key replaced it.
-    logic       enable_d;
+    localparam int QW = 3;  // log2(QDEPTH)
 
-    // Edge detection on masked pins.
+    logic [7:0] prev;
+    logic [4:0] epoch;
+    logic [4:0] last_epoch;
+    logic [TS_W-1:0] last_ts;
+    logic enable_d;
+
+    // Queue storage: one entry per edge cycle.
+    logic [4:0]        q_epoch [0:QDEPTH-1];
+    logic [TS_W-1:0]   q_ts    [0:QDEPTH-1];
+    logic [7:0]        q_mask  [0:QDEPTH-1];
+    logic [7:0]        q_dir   [0:QDEPTH-1];
+    logic [QW-1:0]     q_head, q_tail;
+    logic [QW:0]       q_count;
+    logic [7:0]        head_mask;   // remaining pins of head entry
+
     logic [7:0] rising, falling, edges;
     assign rising  =  mon & ~prev & mask;
     assign falling = ~mon &  prev & mask;
@@ -66,77 +65,69 @@ module capture_unit #(
         endcase
     end
 
-    // Emit order: the pending record with the oldest detection
-    // timestamp first, lowest pin winning ties. Emitting in pin
-    // order alone would break delta reconstruction whenever a
-    // lower pin's edge is detected after a higher pin's edge is
-    // already pending, because its delta would go negative.
+    wire q_empty = (q_count == '0);
+    wire q_full  = (q_count == QDEPTH[QW:0]);
+
+    // Head entry view.
+    logic [4:0]      h_epoch;
+    logic [TS_W-1:0] h_ts;
+    logic [7:0]      h_dir;
+    assign h_epoch = q_epoch[q_head];
+    assign h_ts    = q_ts[q_head];
+    assign h_dir   = q_dir[q_head];
+
+    // Lowest set bit of the head mask drains first (pin order).
     logic [2:0] emit_pin;
-    logic       have_pend;
     always_comb begin
-        logic [4:0] best_epoch;
-        logic [TS_W-1:0] best_ts;
-        have_pend = |pend_mask;
         emit_pin = 3'd0;
-        best_epoch = 5'd31;
-        best_ts = {TS_W{1'b1}};
-        for (int i = 7; i >= 0; i--) begin
-            if (pend_mask[i]
-                && (((pend_epoch[i] - last_epoch) < best_epoch)
-                    || (((pend_epoch[i] - last_epoch) == best_epoch)
-                        && (pend_ts[i] <= best_ts)))) begin
-                best_epoch = pend_epoch[i] - last_epoch;
-                best_ts = pend_ts[i];
-                emit_pin = i[2:0];
-            end
-        end
+        for (int i = 7; i >= 0; i--)
+            if (head_mask[i]) emit_pin = i[2:0];
     end
 
-    // Arbitration: a pending capture record takes a freed FIFO
-    // slot ahead of a core push. The core's PUSH instruction stalls
-    // for that one cycle (the block feeds capture priority into the
-    // core's full signal), so neither side loses data: the core is
-    // delayed, never dropped, and the capture record keeps its
-    // detection-time timestamp however long the wait.
-    logic emit_event, emit_gap;
-    assign emit_event = enable && have_pend && (gaps_due == 5'd0)
-                        && !rx_full;
-    // Gap records carry the whole wraps inside the pending event's
-    // true delta. The delta field holds (pend_ts - last_ts) modulo
-    // 2^TS_W, which already counts one wrap when pend_ts < last_ts,
-    // so the gap count is the epoch difference minus that borrow:
-    // host time advances by gaps * 2^TS_W + delta, exactly the true
-    // detection-time difference. Wraps that pass while nothing is
-    // pending emit nothing; the next event's epoch difference
-    // covers them, so an idle capture never floods the FIFO.
     logic [4:0] gaps_due;
-    assign gaps_due = have_pend
-        ? (pend_epoch[emit_pin] - last_epoch
-           - ((pend_ts[emit_pin] < last_ts) ? 5'd1 : 5'd0))
+    assign gaps_due = !q_empty
+        ? (h_epoch - last_epoch - ((h_ts < last_ts) ? 5'd1 : 5'd0))
         : 5'd0;
-    assign emit_gap   = enable && (gaps_due != 5'd0) && !rx_full;
+
+    logic emit_event, emit_gap;
+    assign emit_event = enable && !q_empty && (gaps_due == 5'd0) && !rx_full;
+    assign emit_gap   = enable && !q_empty && (gaps_due != 5'd0) && !rx_full;
 
     assign cap_push = emit_event || emit_gap;
-    // Gap records coalesce consecutive wraps: bits [15:0] hold the
-    // wrap count (at least 1), so one record covers any idle span
-    // and gap records can never flood the FIFO ahead of events.
     assign cap_data = emit_gap ? {1'b1, 15'b0, 11'b0, gaps_due}
-                      : {1'b0, emit_pin, pend_dir[emit_pin], 11'b0,
-                         {(16-TS_W){1'b0}}, pend_ts[emit_pin] - last_ts};
+                      : {1'b0, emit_pin, h_dir[emit_pin], 11'b0,
+                         {(16-TS_W){1'b0}}, h_ts - last_ts};
+
+    // Pop when the head mask empties after this cycle's emit.
+    wire [7:0] head_mask_after = head_mask & ~(8'd1 << emit_pin);
+    wire pop_now = emit_event && (head_mask_after == 8'd0);
+    wire push_now = enable && enable_d && !ctr_reset && (edges != 8'd0)
+                    && (!q_full || pop_now);
+    wire drop_now = enable && enable_d && !ctr_reset && (edges != 8'd0)
+                    && q_full && !pop_now;
+
+    function automatic [3:0] popcount8(input logic [7:0] v);
+        popcount8 = v[0]+v[1]+v[2]+v[3]+v[4]+v[5]+v[6]+v[7];
+    endfunction
 
     integer i;
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             prev <= 8'd0;
-            pend_mask <= 8'd0;
-            pend_dir <= 8'd0;
-            last_ts <= '0;
             epoch <= 5'd0;
             last_epoch <= 5'd0;
+            last_ts <= '0;
             overflow <= 1'b0;
             drop_count <= 8'd0;
             enable_d <= 1'b0;
-            for (i = 0; i < 8; i++) begin pend_ts[i] <= '0; pend_epoch[i] <= 5'd0; end
+            q_head <= '0;
+            q_tail <= '0;
+            q_count <= '0;
+            head_mask <= 8'd0;
+            for (i = 0; i < QDEPTH; i++) begin
+                q_epoch[i] <= 5'd0; q_ts[i] <= '0;
+                q_mask[i] <= 8'd0; q_dir[i] <= 8'd0;
+            end
         end else begin
             enable_d <= enable;
             prev <= mon;
@@ -144,66 +135,58 @@ module capture_unit #(
                 overflow <= 1'b0;
                 drop_count <= 8'd0;
             end
-            if (!enable) begin
-                pend_mask <= 8'd0;
+            if (!enable || ctr_reset || (enable && !enable_d)) begin
+                q_head <= '0;
+                q_tail <= '0;
+                q_count <= '0;
+                head_mask <= 8'd0;
                 epoch <= 5'd0;
                 last_epoch <= 5'd0;
-            end else if (ctr_reset) begin
-                // Counter reset: the shared timestamp counter restarts
-                // at zero, so epoch state restarts with it.
-                pend_mask <= 8'd0;
-                epoch <= 5'd0;
-                last_epoch <= 5'd0;
-                last_ts <= '0;
-            end else if (enable && !enable_d) begin
-                // Fresh enable: start clean, no spurious first edge.
-                pend_mask <= 8'd0;
-                epoch <= 5'd0;
-            last_epoch <= 5'd0;
-                last_ts <= ts;
+                if (ctr_reset || (enable && !enable_d))
+                    last_ts <= (enable && !enable_d) ? ts : '0;
             end else begin
-                // Latch new edges with the detection-time timestamp.
-                begin : latch_edges
-                    logic [3:0] drops_now;
-                    drops_now = 4'd0;
-                    for (i = 0; i < 8; i++) begin
-                        if (edges[i]) begin
-                            if (pend_mask[i] && !(emit_event && emit_pin == i[2:0])) begin
-                                drops_now = drops_now + 4'd1;
-                            end else begin
-                                pend_mask[i] <= 1'b1;
-                                pend_dir[i] <= rising[i];
-                                pend_ts[i] <= ts;
-                                pend_epoch[i] <= epoch;
-                            end
-                        end
-                    end
-                    if (drops_now != 4'd0) begin
-                        overflow <= 1'b1;
-                        if (drop_count > (8'hFF - {4'd0, drops_now}))
-                            drop_count <= 8'hFF;
-                        else
-                            drop_count <= drop_count + {4'd0, drops_now};
-                    end
-                end
-                // Emit one event per cycle, core traffic permitting. A
-                // fresh edge on the emitted pin in the same cycle
-                // keeps the pin pending with its new timestamp.
-                if (emit_event) begin
-                    if (!edges[emit_pin]) pend_mask[emit_pin] <= 1'b0;
-                    last_ts <= pend_ts[emit_pin];
-                    last_epoch <= pend_epoch[emit_pin];
-                end
-                // While the FIFO is full the pending record simply
-                // waits. Drops happen only when a new edge arrives
-                // on a pin whose previous edge is still pending.
-                // Epoch accounting: one gap record per counter wrap,
-                // emitted ahead of the first event from a later epoch.
                 if (ts_wrap) epoch <= epoch + 5'd1;
-                if (emit_gap) begin
-                    last_epoch <= pend_epoch[emit_pin]
-                        - ((pend_ts[emit_pin] < last_ts) ? 5'd1 : 5'd0);
+
+                // Push this cycle's edges as one entry.
+                if (push_now) begin
+                    q_epoch[q_tail] <= epoch;
+                    q_ts[q_tail] <= ts;
+                    q_mask[q_tail] <= edges;
+                    q_dir[q_tail] <= rising;
+                    q_tail <= q_tail + 1'b1;
+                    if (q_empty) head_mask <= edges;
                 end
+                if (drop_now) begin
+                    overflow <= 1'b1;
+                    if (drop_count > (8'hFF - {4'd0, popcount8(edges)}))
+                        drop_count <= 8'hFF;
+                    else
+                        drop_count <= drop_count + {4'd0, popcount8(edges)};
+                end
+
+                // Drain the head entry.
+                if (emit_gap) begin
+                    last_epoch <= last_epoch + gaps_due;
+                end else if (emit_event) begin
+                    last_ts <= h_ts;
+                    last_epoch <= h_epoch;
+                    head_mask <= head_mask_after;
+                    if (pop_now) begin
+                        q_head <= q_head + 1'b1;
+                        // Next head's mask, or the entry pushed
+                        // this cycle when the queue held one entry.
+                        if (q_count > 1)
+                            head_mask <= q_mask[q_head + 1'b1];
+                        else if (push_now)
+                            head_mask <= edges;
+                    end
+                end
+
+                case ({push_now, pop_now})
+                    2'b10: q_count <= q_count + 1'b1;
+                    2'b01: q_count <= q_count - 1'b1;
+                    default: q_count <= q_count;
+                endcase
             end
         end
     end
