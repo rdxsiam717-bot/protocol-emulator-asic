@@ -1,0 +1,6 @@
+Queue capture formal results, 2026-12-09 (fixed sdffe_gate.v techmap, ABC classic pdr on Yosys AIGER, fold)
+P1/P3/P4 TS_W=2: Invariant F[29] : 3734 clauses with 248 flops (out of 275) (cex = 0, ave = 89.79); Verification of invariant with 3734 clauses was successful. Time = 0.36 sec; Property proved. Time = 431.74 sec
+P1/P3/P4 TS_W=3: Invariant F[26] : 3433 clauses with 250 flops (out of 285) (cex = 0, ave = 96.21); Verification of invariant with 3433 clauses was successful. Time = 0.36 sec; Property proved. Time = 238.34 sec
+Covers (ABC bmc3 depth 20, negated-assert): gap record frame 8, drop frame 13, P5 check fires frame 6, two pins pending frame 5, three emits frame 8
+BMC depth 30: inconclusive (ABC bmc3 timeout 1200 s, Yosys sat timeout 1200 s, no counterexample)
+P2/P5: inconclusive (unchanged labels)
