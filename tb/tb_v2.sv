@@ -4,7 +4,7 @@
 // two-state-machine SPI transfer, an I2C write program and a JTAG shift.
 `timescale 1ns/1ps
 module tb_v2;
-    localparam BIT_NS = 8680;
+    localparam BIT_NS = 8683;  // 521 clocks at 60 MHz (16.667 ns)
 
     logic        clk = 0;
     logic        rst_n = 0;
@@ -14,7 +14,7 @@ module tb_v2;
     logic  [7:0] uio_out;
     logic  [7:0] uio_oe;
 
-    always #10 clk = ~clk;
+    always #8.333 clk = ~clk;  // 60 MHz demo-board clock
 
     tt_um_hriduan_protocol_emulator dut (
         .ui_in(ui_in), .uo_out(uo_out),
@@ -177,7 +177,7 @@ module tb_v2;
     task automatic uart_bit(input logic b);
         begin
             cap_drive[4] = b;
-            #8680;  // 434 cycles at 20 ns
+            #8683;  // 521 cycles at 60 MHz
         end
     endtask
 
@@ -202,7 +202,7 @@ module tb_v2;
             start_t = abs_t[0];
             byte_out = 8'd0;
             for (k = 0; k < 8; k++) begin
-                t = start_t + 434 + 217 + k * 434;
+                t = start_t + 521 + 260 + k * 521;
                 lvl = 0;
                 for (int j = 0; j < m; j++)
                     if (abs_t[j] <= t) lvl = dir_t[j];
@@ -333,6 +333,26 @@ module tb_v2;
         end
     endtask
 
+    // USB symbol-interval monitor: records every pin-change
+    // interval while enabled and flags any that is not a whole
+    // number of 666.7 ns symbols.
+    always @(uio_out[1] or uio_out[0]) begin
+        if (usb_mon_on) begin
+            usb_mon_cnt = usb_mon_cnt + 1;
+            if (usb_mon_cnt >= 3) begin
+                usb_dt = $time - usb_last_t;
+                usb_k = (usb_dt + 333) / 667;
+                if (usb_k < 1) usb_k = 1;
+                if (usb_dt < usb_k * 667 - 25 || usb_dt > usb_k * 667 + 25) begin
+                    usb_uniform = 1'b0;
+                    $display("usb interval %0d ns at t=%0d not whole symbols",
+                             usb_dt, $time);
+                end
+            end
+            usb_last_t = $time;
+        end
+    end
+
     // ---- SPI slave model (mode 0, returns 0x3C) ----
     logic [7:0] spi_slave_tx = 8'h3C;
     logic [7:0] spi_slave_rx = 8'h00;
@@ -442,6 +462,11 @@ module tb_v2;
     logic [31:0] usb_rx0, usb_rx1, usb_rx2;
     logic [31:0] usb_exp, usb_got;
     logic        usb_ok;
+    logic        usb_uniform;
+    logic        usb_mon_on = 1'b0;
+    int          usb_mon_cnt = 0;
+    int          usb_last_t, usb_dt, usb_k;
+    logic [1:0]  usb_prev;
     `include "usb_packet.vh"
     int i;
 
@@ -465,12 +490,12 @@ module tb_v2;
                  1'b0, 1'b0, 1'b1, 1'b0);
         @(posedge uio_out[6]); t1 = $time;
         @(posedge uio_out[6]); t2 = $time;
-        check((t2 - t1) == 6400, "square wave period 320 clocks");
+        check((t2 - t1) >= 5320 && (t2 - t1) <= 5350, "square wave period 320 clocks at 60 MHz");
         sm_stop(0);
 
         // ---- UART TX program on pin 0 ----
         load_program("examples/uart_tx.hex", 8);
-        sm_start(0, 16'd31, 5'd0, 5'd2, 5'd7, 3'd0, 4'd1, 3'd0, 4'd1, 3'd0,
+        sm_start(0, 16'd37, 5'd0, 5'd2, 5'd7, 3'd0, 4'd1, 3'd0, 4'd1, 3'd0,
                  1'b0, 1'b0, 1'b1, 1'b0);
         fork
             pio_uart_recv(got8);
@@ -481,7 +506,7 @@ module tb_v2;
 
         // ---- UART RX program on pin 3 ----
         load_program("examples/uart_rx.hex", 6);
-        sm_start(0, 16'd31, 5'd0, 5'd0, 5'd5, 3'd0, 4'd1, 3'd0, 4'd1, 3'd3,
+        sm_start(0, 16'd37, 5'd0, 5'd0, 5'd5, 3'd0, 4'd1, 3'd0, 4'd1, 3'd3,
                  1'b0, 1'b0, 1'b1, 1'b1);
         pio_uart_send(8'h5A);
         #200000;
@@ -590,31 +615,66 @@ module tb_v2;
         check(word[0] === 1'b1, "ps2 stop bit one");
         sm_stop(0);
 
-        // ---- USB low-speed loopback: SM0 transmits, SM1 receives ----
+        // ---- Concurrent cores: SM0 UART RX + SM1 SPI master ----
+        // Two different protocols run at the same time on the two
+        // cores: SM0 receives a UART byte on pin 3 while SM1 shifts
+        // an SPI byte on pins 0/1/2. spi_master16 is spi_master
+        // assembled with .origin 16 so both programs share one bank.
+        load_program("examples/uart_rx.hex", 6);
+        load_program_at("examples/spi_master16.hex", 16, 14);
+        sm_start(0, 16'd37, 5'd0, 5'd0, 5'd5, 3'd0, 4'd1, 3'd0, 4'd1, 3'd3,
+                 1'b0, 1'b0, 1'b1, 1'b1);
+        sm_start(1, 16'd10, 5'd16, 5'd19, 5'd29, 3'd1, 4'd1, 3'd0, 4'd1, 3'd2,
+                 1'b0, 1'b0, 1'b0, 1'b0);
+        fork
+            pio_uart_send(8'h5A);
+            fifo_push32(1, 32'hA5000000);
+        join
+        #200000;
+        check(spi_slave_rx === 8'hA5, "concurrent spi MOSI byte 0xA5");
+        fifo_pop32(1, word);
+        check(word[7:0] === 8'h3C, "concurrent spi MISO byte 0x3C");
+        fifo_pop32(0, word);
+        check(word[31:24] === 8'h5A, "concurrent uart_rx byte 0x5A");
+        sm_stop(0);
+        sm_stop(1);
+
+        // ---- USB low-speed loopback at 60 MHz: SM0 TX, SM1 RX ----
+        // Golden vectors come from tools/usb_golden.py, an independent
+        // USB-spec implementation, not from the packet generator.
+        // Phase 1 runs at the true 666.7 ns symbol period with a
+        // 32-symbol stream that fits the 4-deep TX FIFO, proving the
+        // rate and the absence of a boundary tick. Phase 2 runs the
+        // full 43-symbol packet at a divided rate so UART pushes of
+        // the last two words land inside the transmission window.
         load_program("examples/usb_ls_rx.hex", 4);
-        load_program_at("examples/usb_ls_tx.hex", 16, 5);
+        load_program_at("examples/usb_ls_tx.hex", 4, 19);
         sm_start(1, 16'd1, 5'd0, 5'd2, 5'd3,
                  3'd0, 4'd1, 3'd0, 4'd1, 3'd0,
                  1'b0, 1'b1, 1'b0, 1'b1);
         pio_write(8'h03, 8'd0);
-        pio_write(8'h0D, 8'd32);
         fifo_push32(0, USB_WORD0);
         fifo_push32(0, USB_WORD1);
         fifo_push32(0, USB_WORD2);
+        fifo_push32(0, USB_WORD3);
         // Start SM0 without the FIFO flush sm_start performs, so the
-        // preloaded packet survives (UART pushes are far slower than
-        // the 660 ns symbol period, so loading after enable starves).
+        // preloaded words survive (UART pushes are far slower than
+        // the 666.7 ns symbol period).
         pio_write(8'h03, 8'd0);
         pio_write(8'h05, 8'd1);
         pio_write(8'h06, 8'd0);
-        pio_write(8'h07, 8'd19);
-        pio_write(8'h08, 8'd20);
+        pio_write(8'h07, 8'd6);
+        pio_write(8'h08, 8'd22);
         pio_write(8'h09, {1'b0, 4'd2, 3'd0});
         pio_write(8'h0A, {1'b0, 4'd2, 3'd0});
         pio_write(8'h0B, {2'b0, 3'd0, 3'd0});
         pio_write(8'h0C, {4'b0, 1'b0, 1'b1, 1'b0, 1'b1});
-        pio_write(8'h14, 8'd16);
+        pio_write(8'h14, 8'd4);
         pio_write(8'h04, 8'h02);  // restart, no flush
+        usb_uniform = 1'b1;
+        usb_last_t = 0;
+        usb_mon_cnt = 0;
+        usb_mon_on = 1'b1;
         fork
             begin
                 @(posedge uio_out[0]);
@@ -626,22 +686,77 @@ module tb_v2;
                 pio_write(8'h04, 8'h01);  // enable (TX starts at once)
             end
         join
-        check(t2 - t1 == 1320, "usb bit period 660 ns (two SYNC bits)");
+        check(t2 - t1 >= 1313 && t2 - t1 <= 1353,
+              "usb bit period 666.7 ns at 60 MHz (two SYNC bits)");
         #40000;
+        usb_mon_on = 1'b0;
+        check(usb_uniform, "usb symbol periods uniform (no boundary tick)");
+        fifo_pop32(1, usb_rx0);
+        fifo_pop32(1, usb_rx1);
+        usb_ok = 1'b1;
+        for (i = 0; i < 32; i++) begin
+            usb_exp = ((i < 8)  ? ((USB_WORD0 >> (2*i)) & 3) :
+                       (i < 16) ? ((USB_WORD1 >> (2*(i-8))) & 3) :
+                       (i < 24) ? ((USB_WORD2 >> (2*(i-16))) & 3) :
+                                  ((USB_WORD3 >> (2*(i-24))) & 3));
+            usb_got = (i < 16) ? ((usb_rx0 >> (2*i)) & 3) :
+                                 ((usb_rx1 >> (2*(i-16))) & 3);
+            if (usb_got !== usb_exp[1:0]) usb_ok = 1'b0;
+        end
+        check(usb_ok, "usb 32-symbol stream matches golden vectors");
+        // Phase 2: full 43-symbol packet at clkdiv 120 (80 us
+        // symbols), slow enough that the two UART word pushes
+        // (about 1.13 ms each) land before the transmitter needs
+        // them at 2.56 ms and 3.2 ms.
+        sm_stop(0);
+        sm_stop(1);
+        sm_start(1, 16'd120, 5'd0, 5'd2, 5'd3,
+                 3'd0, 4'd1, 3'd0, 4'd1, 3'd0,
+                 1'b0, 1'b1, 1'b0, 1'b1);
+        pio_write(8'h03, 8'd0);
+        fifo_push32(0, USB_WORD0);
+        fifo_push32(0, USB_WORD1);
+        fifo_push32(0, USB_WORD2);
+        fifo_push32(0, USB_WORD3);
+        pio_write(8'h05, 8'd120);
+        pio_write(8'h06, 8'd0);
+        pio_write(8'h07, 8'd6);
+        pio_write(8'h08, 8'd22);
+        pio_write(8'h09, {1'b0, 4'd2, 3'd0});
+        pio_write(8'h0A, {1'b0, 4'd2, 3'd0});
+        pio_write(8'h0B, {2'b0, 3'd0, 3'd0});
+        pio_write(8'h0C, {4'b0, 1'b0, 1'b1, 1'b0, 1'b1});
+        pio_write(8'h14, 8'd4);
+        pio_write(8'h04, 8'h02);  // restart, no flush
+        pio_write(8'h04, 8'h01);  // enable
+        fifo_push32(0, USB_WORD4);
+        // Pad the packet to 48 symbols with J idle symbols so the
+        // receiver autopushes its third word (43 packet symbols
+        // alone never fill it).
+        fifo_push32(0, USB_WORD5 | 32'h0000AA80);
+        #5000000;
         fifo_pop32(1, usb_rx0);
         fifo_pop32(1, usb_rx1);
         fifo_pop32(1, usb_rx2);
         usb_ok = 1'b1;
-        for (i = 0; i < USB_SYMBOLS; i++) begin
-            usb_exp = (i < 16) ? ((USB_WORD0 >> (2*i)) & 3) :
-                      (i < 32) ? ((USB_WORD1 >> (2*(i-16))) & 3) :
-                                 ((USB_WORD2 >> (2*(i-32))) & 3);
+        for (i = 0; i < 48; i++) begin
+            usb_exp = ((i < 8)  ? ((USB_WORD0 >> (2*i)) & 3) :
+                       (i < 16) ? ((USB_WORD1 >> (2*(i-8))) & 3) :
+                       (i < 24) ? ((USB_WORD2 >> (2*(i-16))) & 3) :
+                       (i < 32) ? ((USB_WORD3 >> (2*(i-24))) & 3) :
+                       (i < 40) ? ((USB_WORD4 >> (2*(i-32))) & 3) :
+                       (i < 43) ? ((USB_WORD5 >> (2*(i-40))) & 3) :
+                                  32'd2);
             usb_got = (i < 16) ? ((usb_rx0 >> (2*i)) & 3) :
                       (i < 32) ? ((usb_rx1 >> (2*(i-16))) & 3) :
                                  ((usb_rx2 >> (2*(i-32))) & 3);
-            if (usb_got !== usb_exp[1:0]) usb_ok = 1'b0;
+            if (usb_got !== usb_exp[1:0]) begin
+                usb_ok = 1'b0;
+                $display("usb phase2 symbol %0d exp %0d got %0d",
+                         i, usb_exp[1:0], usb_got[1:0]);
+            end
         end
-        check(usb_ok, "usb loopback symbol stream matches");
+        check(usb_ok, "usb full packet loopback matches golden vectors");
         sm_stop(0);
         sm_stop(1);
 
@@ -673,7 +788,7 @@ module tb_v2;
                  1'b0, 1'b0, 1'b0, 1'b0);
         @(posedge uio_out[6]); t1 = $time;
         @(posedge uio_out[6]); t2 = $time;
-        check(t2 - t1 == 6400, "bank 1 square wave period 320 clocks");
+        check(t2 - t1 >= 5320 && t2 - t1 <= 5350, "bank 1 square wave period 320 clocks at 60 MHz");
         sm_stop(0);
         pio_write(8'h03, 8'd0);
         pio_write(8'h15, 8'd0);  // back to bank 0
@@ -681,7 +796,28 @@ module tb_v2;
                  1'b0, 1'b0, 1'b0, 1'b0);
         @(posedge uio_out[6]); t1 = $time;
         @(posedge uio_out[6]); t2 = $time;
-        check(t2 - t1 == 12800, "bank 0 slow wave period 640 clocks");
+        check(t2 - t1 >= 10650 && t2 - t1 <= 10685,
+              "bank 0 slow wave period 640 clocks at 60 MHz");
+        sm_stop(0);
+
+        // ---- Reload after reset (demo-board deselect loses state) ----
+        rst_n = 1'b0;
+        #200;
+        rst_n = 1'b1;
+        #2000;
+        uart_send(8'h01); uart_send(8'h00);
+        expect_byte(8'h81, "reload PING resp");
+        expect_byte(8'h02, "reload PING len");
+        expect_byte(8'h4F, "reload PING O");
+        expect_byte(8'h4B, "reload PING K");
+        write_reg(8'h06, 8'h01);  // PIN_MODE back to PIO after reset
+        load_program("examples/square_wave.hex", 3);
+        sm_start(0, 16'd10, 5'd0, 5'd1, 5'd2, 3'd6, 4'd1, 3'd6, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b0, 1'b0);
+        @(posedge uio_out[6]); t1 = $time;
+        @(posedge uio_out[6]); t2 = $time;
+        check(t2 - t1 >= 5320 && t2 - t1 <= 5350,
+              "program reloaded after reset runs (320 clocks at 60 MHz)");
         sm_stop(0);
 
         // ---- Timestamped edge capture (capture_unit) ----
@@ -708,8 +844,8 @@ module tb_v2;
                   "capture rising record pin and direction");
             check(cap_recs[1][30:28] == i[2:0] && cap_recs[1][27] == 1'b0,
                   "capture falling record pin and direction");
-            check(cap_recs[1][15:0] >= 18 && cap_recs[1][15:0] <= 22,
-                  "capture delta about 20 cycles");
+            check(cap_recs[1][15:0] >= 22 && cap_recs[1][15:0] <= 26,
+                  "capture delta about 24 cycles at 60 MHz");
         end
 
         // 2) Polarity filtering.
@@ -747,14 +883,14 @@ module tb_v2;
         // 5) A span longer than one counter wrap emits a gap
         // marker carrying the whole wraps inside the true delta.
         pio_write(8'h16, 8'h03);
-        #2800000;  // 140,000 cycles: two full 16-bit wraps
+        #2200000;  // 132,000 cycles at 60 MHz: two full 16-bit wraps
         cap_drive[0] = 1'b1;
         #600;
         cap_pop_all(1);
         check(cap_gaps == 1, "capture gap marker record");
         check(cap_n == 1 && cap_recs[0][30:28] == 3'd0,
               "capture event after gap");
-        // True span is about 165,000 cycles (140,000 wait plus the
+        // True span is about 163,000 cycles (132,000 wait plus the
         // reset write's return latency): two whole wraps ride in
         // the gap record and the delta field holds the remainder,
         // so gap count * 65,536 + delta reconstructs the span.
@@ -819,8 +955,12 @@ module tb_v2;
             end
             begin : stress_edges
                 #2000;
+                @(negedge clk);
                 cap_drive[3] = 1'b1;
-                #14000000;  // 700,000 cycles: several host pop periods
+                // Exactly 700,000 clock cycles, counted on the
+                // clock so the latched delta is exact at any
+                // testbench clock period.
+                repeat (700000) @(negedge clk);
                 cap_drive[3] = 1'b0;
             end
         join
