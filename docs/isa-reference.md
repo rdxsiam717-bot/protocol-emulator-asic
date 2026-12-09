@@ -125,13 +125,59 @@ address run again on every restart before the wrap loop takes over.
 memory holds 64 words in two 32-word banks. Jumps and wrap stay
 inside the selected bank. LOAD_IMEM addresses 0 to 63 write either
 bank.
-
+0x16 capture configuration, 0x17 capture pin mask, 0x18 capture drop
+count (read). See the capture section below.
 
 `tools/host.py` wraps this protocol. `tools/pioasm.py` assembles
 programs. Example programs in `examples/` cover a square wave, UART
 transmit, UART receive, SPI with a chip-select companion state machine,
-an open-drain I2C write, a JTAG shift, SPI target, PS/2 receive, and
-USB low-speed transmit and receive.
+an open-drain I2C write, a JTAG shift, SPI target, PS/2 receive, USB
+low-speed transmit and receive, and a capture stress program.
+
+## Timestamped edge capture
+
+Each state machine owns a capture unit that watches the eight pins
+and writes timestamped edge records into that state machine's RX
+FIFO, interleaved with core pushes. A shared 16-bit counter at the
+system clock timestamps every edge. The timestamp is latched at
+edge detection, so a record delayed by core traffic or a full FIFO
+still reports the true detection time.
+
+Records are 32-bit words. An event record has bit31 = 0, bits
+[30:28] = pin number, bit27 = direction (1 rising, 0 falling), and
+bits [15:0] = cycles since the previous event's detection time,
+modulo 65,536. A gap record has bit31 = 1 and bits [7:0] = a wrap
+count of at least 1; it appears ahead of an event when whole
+counter wraps fall inside that event's true delta. Host time
+advances by gap count * 65,536 + delta for each event, which
+reconstructs exact detection times across wraps. Records emit in
+detection-time order, lowest pin winning ties, so deltas never go
+negative.
+
+Capture registers, per state machine (selected by 0x03):
+0x16 configuration. Write bit0 enable, bit1 counter reset (also
+clears pending records and epoch state in both units), bit2 clear
+drop statistics, bits [4:3] polarity (00 both edges, 01 rising
+only, 10 falling only). Read bit0 enable, bit1 overflow flag.
+0x17 pin mask: bit per pin, 1 captures that pin.
+0x18 drop count (read): saturating 8-bit count of dropped edges.
+An edge is dropped only when its pin already has a record waiting
+to emit. A pending record waits while the FIFO is full, and it
+takes a freed FIFO slot ahead of a core PUSH, which stalls for that
+one cycle and loses nothing. Drops set the sticky overflow flag.
+
+All pins share one capture latency of two system-clock cycles.
+External pins pass a two-flop synchronizer; core-driven pins are
+delayed by the same two cycles before the capture units see them,
+so timestamps from driven pins and external pins stay directly
+comparable with no offset correction on the host.
+
+`tools/host.py` provides `capture_configure`, `capture_disable`,
+`capture_status` and `capture_decode` for this feature.
+One limit applies: a pending edge must be emitted within 31 counter
+wraps of its detection, about 2 million cycles or 40 ms at 50 MHz,
+for its gap count to stay exact. The host drains the 12-record
+buffer in about 15 ms at 115200 baud, inside that limit.
 
 ## Design limits
 
