@@ -45,16 +45,13 @@ module capture_unit #(
     logic [4:0] epoch;        // increments on every counter wrap
     logic [4:0] last_epoch;   // epoch of last_ts
     logic [4:0] pend_epoch [0:7];
-    // Detection order: each latched edge takes the next sequence
-    // number, so emit order is a 3-bit sequence comparison instead
-    // of a wide timestamp comparison. At most eight records can be
-    // pending, so sequence differences stay unambiguous. A pending
-    // record can wait at most 31 counter wraps (about 40 ms at
-    // 50 MHz) before its epoch difference wraps; the host drains
-    // twelve records in about 15 ms at 115200 baud, inside that.
-    logic [2:0] pend_seq [0:7];
-    logic [2:0] seq_ctr;
-    logic [2:0] emit_seq;
+    // Emit order compares true detection timestamps: the age key
+    // {pend_epoch - last_epoch, pend_ts} orders pending records
+    // exactly within the 31-wrap pending limit (33.9 ms at 60 MHz;
+    // the host drains twelve records in about 15 ms at 115200
+    // baud, inside that). A sequence-number ordering was tried
+    // first and formal verification at a small counter width found
+    // its wrap breaking the order, so the timestamp key replaced it.
     logic       enable_d;
 
     // Edge detection on masked pins.
@@ -77,14 +74,19 @@ module capture_unit #(
     logic [2:0] emit_pin;
     logic       have_pend;
     always_comb begin
-        logic [2:0] best_age;
+        logic [4:0] best_epoch;
+        logic [TS_W-1:0] best_ts;
         have_pend = |pend_mask;
         emit_pin = 3'd0;
-        best_age = 3'd7;
+        best_epoch = 5'd31;
+        best_ts = {TS_W{1'b1}};
         for (int i = 7; i >= 0; i--) begin
             if (pend_mask[i]
-                && ((pend_seq[i] - emit_seq) <= best_age)) begin
-                best_age = pend_seq[i] - emit_seq;
+                && (((pend_epoch[i] - last_epoch) < best_epoch)
+                    || (((pend_epoch[i] - last_epoch) == best_epoch)
+                        && (pend_ts[i] <= best_ts)))) begin
+                best_epoch = pend_epoch[i] - last_epoch;
+                best_ts = pend_ts[i];
                 emit_pin = i[2:0];
             end
         end
@@ -131,8 +133,6 @@ module capture_unit #(
             last_ts <= '0;
             epoch <= 5'd0;
             last_epoch <= 5'd0;
-            seq_ctr <= 3'd0;
-            emit_seq <= 3'd0;
             overflow <= 1'b0;
             drop_count <= 8'd0;
             enable_d <= 1'b0;
@@ -160,8 +160,6 @@ module capture_unit #(
                 pend_mask <= 8'd0;
                 epoch <= 5'd0;
             last_epoch <= 5'd0;
-            seq_ctr <= 3'd0;
-            emit_seq <= 3'd0;
                 last_ts <= ts;
             end else begin
                 // Latch new edges with the detection-time timestamp.
@@ -177,7 +175,6 @@ module capture_unit #(
                                 pend_dir[i] <= rising[i];
                                 pend_ts[i] <= ts;
                                 pend_epoch[i] <= epoch;
-                                pend_seq[i] <= seq_ctr;
                             end
                         end
                     end
@@ -196,9 +193,7 @@ module capture_unit #(
                     if (!edges[emit_pin]) pend_mask[emit_pin] <= 1'b0;
                     last_ts <= pend_ts[emit_pin];
                     last_epoch <= pend_epoch[emit_pin];
-                    emit_seq <= pend_seq[emit_pin];
                 end
-                if (|edges) seq_ctr <= seq_ctr + 3'd1;
                 // While the FIFO is full the pending record simply
                 // waits. Drops happen only when a new edge arrives
                 // on a pin whose previous edge is still pending.
