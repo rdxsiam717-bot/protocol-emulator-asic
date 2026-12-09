@@ -23,12 +23,12 @@ module formal_capture (
     always_ff @(posedge clk) if (init_cnt != 2'd3) init_cnt <= init_cnt + 2'd1;
     wire rst_seq_n = (init_cnt >= 2'd2);
 
-    logic [3:0] ts;
+    logic [1:0] ts;  // TS_W=2: small width so wraps occur within proof depth
     logic ts_wrap;
-    assign ts_wrap = (ts == 4'hF);
+    assign ts_wrap = (ts == 2'h3);
     always_ff @(posedge clk) begin
-        if (!rst_seq_n || ctr_reset) ts <= 4'd0;
-        else ts <= ts + 4'd1;
+        if (!rst_seq_n || ctr_reset) ts <= 2'd0;
+        else ts <= ts + 2'd1;
     end
 
     logic cap_push;
@@ -36,7 +36,7 @@ module formal_capture (
     logic overflow;
     logic [7:0] drop_count;
 
-    capture_unit #(.TS_W(4)) dut (
+    capture_unit #(.TS_W(2)) dut (
         .clk(clk), .rst_n(rst_seq_n), .enable(1'b1),
         .mask(mask), .polarity(polarity), .clear_stats(clear_stats), .ctr_reset(ctr_reset),
         .mon(mon), .ts(ts), .ts_wrap(ts_wrap),
@@ -99,7 +99,7 @@ module formal_capture (
                 // last_ts = ts, so the origin is this cycle; after a
                 // counter reset last_ts = 0 with ts already at 1, so
                 // the origin is the reset cycle.
-                base_abs <= base_from_ctr ? (abs_cycles - {28'd0, ts})
+                base_abs <= base_from_ctr ? (abs_cycles - {30'd0, ts})
                                           : abs_cycles;
                 base_set <= 1'b1;
             end
@@ -131,7 +131,7 @@ module formal_capture (
             // Pending records wait while the FIFO is full; the DUT
             // drops only a new edge on a pin still pending.
             if (cap_push && cap_data[31]) begin
-                recon_time <= recon_time + ({24'd0, cap_data[7:0]} << 4);
+                recon_time <= recon_time + ({24'd0, cap_data[7:0]} << 2);
             end
         end
     end
@@ -180,5 +180,15 @@ module formal_capture (
     end
     always @(posedge clk) if (rst_seq_n && chk_p5) begin
         assert (base_abs + recon_time == chk_abs);
+    end
+
+    // Covers: show the properties are not vacuous. Each cover must
+    // be reachable within the proof depth.
+    always @(posedge clk) if (rst_seq_n) begin
+        cover (cap_push && cap_data[31]);          // gap record emitted
+        cover (overflow);                          // a drop occurred
+        cover (chk_p5);                            // P5 check fires
+        cover (pend_count >= 8'd2);                // two pins pending
+        cover (n_emitted >= 8'd3);                 // several emits
     end
 endmodule
