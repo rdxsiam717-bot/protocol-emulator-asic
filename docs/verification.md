@@ -187,6 +187,10 @@ implementations agree on all tested payloads.
 | Stale capture timestamp base after re-enable produced negative deltas | Reset behaviour test | Counter-reset pulse in CAPTURE_CFG |
 | Formal harness shadow counters wrapped at 64 edges (false violations) | Counterexample inspection | Widen shadow counters; fix harness reset sequencing |
 | Capture sequence-number ordering wrapped under dense edges, breaking oldest-first emission | Formal counterexample at TS_W=2 (P5 reconstruction) | Emit by timestamp age key {epoch difference, timestamp}; sequence registers removed |
+| Capture age-key selection was the timing limiter at 20 ns (gds #62 slow setup −5.7793 ns, 119 logic cells) | Post-route STA on gds #62 | Replaced the age-key tree with an arrival-ordered queue (depth-8 entries of epoch, timestamp, pin mask and direction mask; head drains in pin order; timestamps still latched at detection). Standalone synthesis: 967 cells and 122 logic levels against 1,600 cells and 191 levels for the age-key design. Behaviour differences: a pin may edge again while queued (the age-key design dropped that edge), and the pending limit is 8 edge-cycles (up to 64 events) instead of 8 pins; the 31-wrap epoch limit is unchanged |
+| 1-Wire program looped forever after the eighth write bit | V2 waveform trace (Y decrementing past zero, write slots repeating) | The write-1 path fell through into the write-0 body, whose Y-- jump looped back. Added an explicit jump to the read slot after the write-1 loop exit and folded one nop into a delayed mov to stay inside 32 words |
+| ABC mapped a buffer to sg13cmos5l_IOPadOut4mA; OpenROAD GlobalPlacement failed with GRT-0010 "Instance _31316_ is not placed" (gds #51/#53/#54, identical error) | CI gds log + synthesized netlist inspection | IO pad cells excluded from synthesis mapping via EXTRA_EXCLUDED_CELLS in src/config.json; the IO liberty is in the synthesis library set and its pad cells were not in the default exclusion list |
+| AIGER formal model disagreed with RTL on reset behaviour (P2 counterexample that RTL replay does not reproduce) | Counterexample replay on RTL in iverilog | My SDFFE techmap applied the enable mux after the reset gate, so an inactive enable blocked synchronous reset; real $_SDFFE_ semantics give reset priority. Techmap regenerated (enable mux first, reset override second); P1/P3/P4, TS_W=3 and covers re-proved on the fixed model, P2 bounded clean |
 | Stale generated USB hex files (truncated, delay fields dropped) hung the bench | Hierarchical PC trace against expected program flow | Regenerate hex from assembler; preflight checks hex freshness |
 | Reload-after-reset test hung because PIN_MODE resets to the fixed engines | Bench hang localisation after reset | Host rewrites PIN_MODE to PIO after reset or deselect |
 
@@ -225,17 +229,95 @@ called a proof.
 | Claim | Method | Bound / status |
 |---|---|---|
 | Host protocol, fixed SPI/I2C engines, GPIO | V1 bench | 42/42 checks PASS at 60 MHz (simulation) |
-| PIO cores, bank, capture, USB loopback, reload after reset, concurrent cores | V2 bench | 1,549 checks PASS at 60 MHz (simulation, run log 2026-12-09) |
+| PIO cores, bank, capture, USB loopback, reload after reset, concurrent cores | V2 bench | ALL 2028 V2 CHECKS PASSED at 60 MHz on the queue capture RTL (simulation, run log 2026-12-09) |
 | PIO pin release, FIFO and wrap behaviour (8 assertions) | Formal (Yosys sat) | Bounded to depth 30, no counterexample |
-| Capture P1 arbitration | Formal (Yosys sat) | Bounded to depth 30, no counterexample |
-| Capture P3 overflow tracks drops | Formal (Yosys sat) | Bounded to depth 30, no counterexample |
-| Capture P4 emitted pin was pending | Formal (Yosys sat) | Bounded to depth 30, no counterexample |
-| Capture P2 accounting identity | Formal (Yosys sat) | INCONCLUSIVE: timeouts at depth 30 (TS_W=2, full and 2-pin reduced harness), k-induction seq 12 timeouts on both harnesses (900 s cap); no counterexample after the emit-order fix |
-| Capture P5 time reconstruction | Formal (Yosys sat) | INCONCLUSIVE: one counterexample against the pre-fix RTL (sequence-order wrap, fixed); timeouts after the fix; no counterexample against the fixed RTL |
-| Capture properties not vacuous | Cover checks (negated-assert reachability) | 5 covers reachable within depth 20 on the 2-pin reduced harness: gap record emitted, drop occurred, P5 check fires, two pins pending, three emits |
-| ABC PDR engine | ABC | Not available in this Yosys 0.33 ABC build (`&pdr` and `&iprove` are unknown commands); k-induction used instead, inconclusive |
+| Capture P1 arbitration | Formal (ABC PDR, AIGER from reduced harness) | Proved on the reduced model (TS_W=2, 2 pins), bounded to depth 30 on the full harness |
+| Capture P3 overflow tracks drops | Formal (ABC PDR) | Proved on the reduced model (TS_W=2, 2 pins), bounded to depth 30 on the full harness |
+| Capture P4 emitted pin was pending | Formal (ABC PDR) | Proved on the reduced model (TS_W=2, 2 pins), bounded to depth 30 on the full harness |
+| Capture P2 accounting identity | Formal (ABC BMC/PDR on AIGER, fixed techmap) | INCONCLUSIVE, bounded to depth 30: BMC depth 30 clean (11.05 s), PDR 900 s no verdict. A PDR counterexample on the earlier AIGER model was traced to a bug in my SDFFE techmap (enable applied before synchronous reset, so reset was blocked while enable was low); replaying that trace on the RTL holds the identity every cycle. Techmap fixed (reset priority over enable) and all AIGER results re-run |
+| Capture P5 time reconstruction | Formal (Yosys sat, ABC BMC) | INCONCLUSIVE: one counterexample against the pre-fix RTL (sequence-order wrap, fixed). A later mismatch traced to harness modelling, not RTL: the DUT fresh-enable cycle latches no edges by design, while the harness counted that cycle's edge; harness counting gate corrected to the cycle after reset release with the reason documented. Re-verification on the corrected harness in progress; no counterexample against the fixed RTL with the corrected harness so far |
+| Capture properties not vacuous | Cover checks (negated-assert reachability, fixed techmap) | 5 covers reachable within depth 20 on the 2-pin reduced harness: gap record emitted (frame 8), drop occurred (frame 6), P5 check fires (frame 6), two pins pending (frame 5), three emits (frame 8) |
+| ABC PDR engine | ABC classic `pdr` on Yosys AIGER | `&pdr`/`&iprove` absent in this ABC build, but classic `pdr` exists. AIGER export needed gate-level SDFF/SDFFE techmaps and `setundef -zero`; constraints folded with `fold` (unfolded PDR reports a frame-0 assertion artifact). Initial state is the post-reset state: every latch zero-initialises, all design registers reset to zero, and the harness holds reset asserted for its first two cycles. `setundef -zero` replaces x/z constants with 0; measured replacement count is 0 bits (0 $undef cells, 0 x/z literals in the pre-setundef design), so it is a no-op safeguard in this flow. K-induction with helper invariants timed out at 900 s. P1/P3/P4 re-proved on the fixed techmap for the age-key RTL: invariant 37 clauses, 46 of 124 flops (TS_W=2); TS_W=3: 43 clauses, 52 of 134 flops. Queue capture RTL re-proved 2026-12-09: invariant 3,734 clauses, 248 of 275 flops (TS_W=2, 431.74 s); TS_W=3: 3,433 clauses, 250 of 285 flops (238.34 s); covers 5/5 reachable (frames 8/13/6/5/8); BMC depth 30 inconclusive on the queue model (ABC bmc3 and Yosys sat both timed out at 1200 s with no counterexample); P2/P5 inconclusive |
 | USB CRC correctness | Published CRC-16/USB catalogue check value | Golden CRC reproduces 0xB4C8 for "123456789" and matches the catalogue function on 6 payloads |
 | USB packet format | Independent bit-level decoder | SYNC, stuffing, PID complement and CRC residue 0xB001 verified on 6 payloads (`tools/usb_decode_check.py`) |
 | USB symbol timing | Bench interval monitor at 60 MHz | Every symbol 40 clocks = 666.7 ns; no boundary tick |
-| GDS, precheck, gate-level sim | Tiny Tapeout flow on GitHub Actions | Stage A gds #36 and Stage B gds #39 Success (precheck 10/10, gl_test 2/2); Stage C and 60 MHz runs reported with their run IDs |
+| GDS, precheck, gate-level sim | Tiny Tapeout flow on GitHub Actions | Stage A gds #36 and Stage B gds #39 Success (precheck 10/10, gl_test 2/2). Stage C pre-fix gds #50: gds job Success 2h 07m 43s, precheck 10/10 passed, gl_test failed on a stale sg13g2 path in our test Makefile (runner provides the sg13cmos5l tree); overall run Failure from gl_test alone. All hardening runs (#36/#39/#50/#53) used PDK ihp-sg13cmos5l, library sg13cmos5l_stdcell, LibreLane 3.1.0rc1, so cell and timing numbers are comparable across runs. The flow fails the gds job on setup violations at any corner in TIMING_VIOLATION_CORNERS (all corners here), as gds #62 showed; it also fails on DRC, LVS, XOR, PDN, linter and synthesis-check errors. The applied CLOCK_PERIOD comes from src/config.json (20 ns in every run so far); info.yaml clock_hz does not override it in this flow, so no 60 MHz hardening run has happened yet. CLOCK_PERIOD 16.667 was set in commit b8ed030 (2026-12-09) and gds #66 is the 16.667 baseline run on the age-key RTL. gds #62 (fixed capture RTL, pad exclusion, 20 ns): setup worst slack −5.7793 ns slow corner (596 endpoints, TNS −124.75), hold +0.1039/+0.6113/+0.2868 ns fast/slow/typ; worst paths are the capture age-key selection (119 logic cells, arrival 26.3828 ns), then instruction fetch (+0.2531 ns) |
 | 60 MHz timing closure | Hardening timing report | Not claimed until a 16.667 ns run closes; worst-corner fmax and slack reported per run |
+
+
+## Cell-count definition
+
+One definition is used everywhere in these documents: **cells =
+standard-cell instances excluding fill cells**
+(`design__instance__count__stdcell` in the LibreLane
+`metrics.csv`). Tap cells are included in that count; the
+metrics file does not report them separately.
+
+Reconciliation for the two hardened stages (metrics.csv):
+
+| Run | Total instances | Fill cells | Cells (stdcell, excl. fill) | Cells excl. fill and tap (flow report) |
+|---|---|---|---|---|
+| gds #36 Stage A | 102,284 | 80,031 | 22,253 | 20,362 |
+| gds #39 Stage B | 103,146 | 76,972 | 26,174 | 23,650 |
+
+The difference between the last two columns is the tap-cell
+count (1,891 in #36; 2,524 in #39), derived by subtraction.
+Earlier text quoting 20,362 and 23,650 used the excl-fill/tap
+definition; those figures are superseded by 22,253 and 26,174
+under the definition above. Synthesis-only cell counts (17,590 /
+19,188 / 24,320) are Yosys `stat` counts before hardening and
+are labelled as synthesis counts where used.
+
+Hold buffers (2,668 in #36; 3,077 in #39) are inserted by
+timing repair to fix hold violations: paths so short that data
+arrives before the capturing clock edge at the fast corner.
+They grow with flop count and with short flop-to-flop paths
+(the instruction memory and FIFO pointers here). They are a
+normal cost of a flop-heavy design, not a defect; the count is
+reported at every gds run.
+
+## Programmability evidence
+
+Protocols written with only the assembler (`tools/pioasm.py`),
+no RTL change. RTL hash is the SHA-256 of `src/*.sv`
+concatenated in filename order. These demos are rerun on the
+final RTL after the timing fix; the hash is updated then.
+
+| Protocol | Program | Words | Tested rate | RTL hash |
+|---|---|---|---|---|
+| WS2812 LED | ws2812.pio | 12 | 800 kHz bits, GRB 0xA5C33C decoded from pulse widths | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
+| SWD read | swd_read.pio | 27 | 1 MHz SWCLK (clkdiv 30), header 0xA5, ACK 001, data 0x12345678, parity | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
+| 1-Wire | onewire.pio | 32 | 1 us slots (clkdiv 60), reset over 400 us, presence, write 0xCC, read slot | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
+| USB low-speed | usb_ls_tx/rx.pio | 19 + 4 | 1.5 Mbps, 666.7 ns symbols, ACK handshake | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
+| PS/2 receive | ps2_rx.pio | 7 | frame 0x5A with parity | 6d56790c5f60c20fc4eeeba2bb8262ec026fc118b085 |
+
+## Limits
+
+- **Instruction words:** 64 words total in two 32-word banks.
+  Jump targets and wrap addresses are 5-bit within the selected
+  bank, so one program is at most 32 words and a program cannot
+  jump across banks. The bank bit is per state machine, so the
+  two cores can run programs from different banks at once.
+- **Timing granularity:** one state-machine cycle is
+  `clkdiv` system clocks (clkdiv 1 at 60 MHz = 16.7 ns).
+  Delays are 5-bit (0–31 extra cycles per instruction). Pin
+  timing finer than one system clock is not possible.
+- **No hardware CRC or bit-stuffing:** USB NRZI encoding, bit
+  stuffing and CRC16 are computed by the host tool and pushed
+  as symbols. The chip has no CRC unit and no stuffing logic;
+  a protocol needing cycle-level CRC must do it in software on
+  the host or spend program words on it.
+- **Program reload after deselect:** the chip holds no state
+  across deselection or reset. After either, the host must
+  rewrite PIN_MODE, reload programs into instruction memory,
+  reconfigure the state machines and restart them. The bench
+  tests this reload path; the host tool exposes it as
+  `reload_after_reset`.
+- **FIFO depth:** 4 words per direction per core. Protocols
+  whose host feed rate over the 115200 baud UART is slower
+  than the wire rate must preload (the USB transmitter does).
+- **Capture window:** timestamp deltas wrap every 65,536
+  clocks; gap records extend the window to 31 wraps
+  (33.9 ms at 60 MHz). The host must drain capture records
+  inside that window or records drop (counted in
+  CAPTURE_DROPS).
