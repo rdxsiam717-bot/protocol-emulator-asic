@@ -121,6 +121,10 @@ low/high (high commits and advances), 0x03 state-machine select,
 0x14 start address. Restart loads the program counter from the start
 address register, so pin setup instructions placed at the start
 address run again on every restart before the wrap loop takes over.
+0x15 instruction-memory bank (bit0, per state machine): program
+memory holds 64 words in two 32-word banks. Jumps and wrap stay
+inside the selected bank. LOAD_IMEM addresses 0 to 63 write either
+bank.
 
 
 `tools/host.py` wraps this protocol. `tools/pioasm.py` assembles

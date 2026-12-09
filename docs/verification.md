@@ -92,3 +92,13 @@ inside the symbol, so the loopback is unaffected.
 - The UART host link timing targets the 50 MHz simulation clock. A
   60 MHz option for the demo board clock lands before submission.
 
+
+## Instruction-memory bank
+
+Program memory holds 64 words in two 32-word banks, selected per
+state machine by register 0x15. The Stage B bench adds 39 bank
+checks to the Stage A bench: a square-wave program loaded into
+bank 1 at address 32 runs with its period verified at 320 clocks,
+and bank selection, jump confinement and LOAD_IMEM addressing
+across both banks are checked. Generic synthesis measures the bank
+at 1,598 cells: 19,188 with the bank against 17,590 without.
