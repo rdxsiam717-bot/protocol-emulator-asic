@@ -243,6 +243,7 @@ called a proof.
 | USB symbol timing | Bench interval monitor at 60 MHz | Every symbol 40 clocks = 666.7 ns; no boundary tick |
 | GDS, precheck, gate-level sim | Tiny Tapeout flow on GitHub Actions | Stage A gds #36 and Stage B gds #39 Success (precheck 10/10, gl_test 2/2). Stage C pre-fix gds #50: gds job Success 2h 07m 43s, precheck 10/10 passed, gl_test failed on a stale sg13g2 path in our test Makefile (runner provides the sg13cmos5l tree); overall run Failure from gl_test alone. All hardening runs (#36/#39/#50/#53) used PDK ihp-sg13cmos5l, library sg13cmos5l_stdcell, LibreLane 3.1.0rc1, so cell and timing numbers are comparable across runs. The flow fails the gds job on setup violations at any corner in TIMING_VIOLATION_CORNERS (all corners here), as gds #62 showed; it also fails on DRC, LVS, XOR, PDN, linter and synthesis-check errors. The applied CLOCK_PERIOD comes from src/config.json (20 ns in every run so far); info.yaml clock_hz does not override it in this flow, so no 60 MHz hardening run has happened yet. CLOCK_PERIOD 16.667 was set in commit b8ed030 (2026-12-09) and gds #66 is the 16.667 baseline run on the age-key RTL. gds #62 (fixed capture RTL, pad exclusion, 20 ns): setup worst slack −5.7793 ns slow corner (596 endpoints, TNS −124.75), hold +0.1039/+0.6113/+0.2868 ns fast/slow/typ; worst paths are the capture age-key selection (119 logic cells, arrival 26.3828 ns), then instruction fetch (+0.2531 ns) |
 | 60 MHz timing closure | Hardening timing report | Not claimed until a 16.667 ns run closes; worst-corner fmax and slack reported per run |
+| Instruction fetch timing | The fetch path (pc register, 64-word instruction-memory mux tree, decode, datapath, pc) limited timing after capture. The state machine now prefetches: a 16-bit instruction register holds the executing instruction, and the next fetch address is computed from it during execution, so the fetch path (jump condition, next-pc select, memory mux, instruction register) and the execute path (decode, datapath, registers) no longer chain. One fetch per core per cycle, no bubble: a jump target comes from the executing instruction and only the taken select waits for a pin sampled that cycle. Instruction timing semantics are unchanged. One documented difference: a host write to the already-prefetched next instruction takes effect one cycle later than a combinational fetch (self-modifying programs mid-run only). V1 (73 checks) and V2 (2,028 checks) pass on the prefetch RTL; the PIO formal assertions are clean to depth 30 on it; preflight passed. RTL hash eb7c1c32b46705b25b83afde55c8abad023ba2b9d1768228f8d7412b1d0e3448. | Timing fix (queue capture + prefetch) targets 16.667 ns closure with at least 1 ns margin by 20 December 2026; the prefetch gds run is the evidence. |
 
 
 ## Cell-count definition
@@ -285,10 +286,10 @@ final RTL after the timing fix; the hash is updated then.
 
 | Protocol | Program | Words | Tested rate | RTL hash |
 |---|---|---|---|---|
-| WS2812 LED | ws2812.pio | 12 | 800 kHz bits, GRB 0xA5C33C decoded from pulse widths | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
-| SWD read | swd_read.pio | 27 | 1 MHz SWCLK (clkdiv 30), header 0xA5, ACK 001, data 0x12345678, parity | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
-| 1-Wire | onewire.pio | 32 | 1 us slots (clkdiv 60), reset over 400 us, presence, write 0xCC, read slot | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
-| USB low-speed | usb_ls_tx/rx.pio | 19 + 4 | 1.5 Mbps, 666.7 ns symbols, ACK handshake | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
+| WS2812 LED | ws2812.pio | 12 | 800 kHz bits, GRB 0xA5C33C decoded from pulse widths | eb7c1c32b46705b25b83afde55c8abad023ba2b9d1768228f8d7412b1d0e3448 |
+| SWD read | swd_read.pio | 27 | 1 MHz SWCLK (clkdiv 30), header 0xA5, ACK 001, data 0x12345678, parity | eb7c1c32b46705b25b83afde55c8abad023ba2b9d1768228f8d7412b1d0e3448 |
+| 1-Wire | onewire.pio | 32 | 1 us slots (clkdiv 60), reset over 400 us, presence, write 0xCC, read slot | eb7c1c32b46705b25b83afde55c8abad023ba2b9d1768228f8d7412b1d0e3448 |
+| USB low-speed | usb_ls_tx/rx.pio | 19 + 4 | 1.5 Mbps, 666.7 ns symbols, ACK handshake | eb7c1c32b46705b25b83afde55c8abad023ba2b9d1768228f8d7412b1d0e3448 |
 | PS/2 receive | ps2_rx.pio | 7 | frame 0x5A with parity | 6d56790c5f60c20fc4eeeba2bb8262ec026fc118b085 |
 
 ## Limits
