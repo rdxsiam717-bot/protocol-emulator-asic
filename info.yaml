@@ -17,6 +17,7 @@ project:
     - "pio_block.sv"
     - "pio_sm.sv"
     - "fifo_sync.sv"
+    - "capture_unit.sv"
 
 pinout:
   ui[0]: "UART RX (host to chip)"
