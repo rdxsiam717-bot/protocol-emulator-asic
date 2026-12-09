@@ -1,6 +1,7 @@
 """cocotb tests for the protocol emulator ASIC.
 
-Drives the UART host link (115200 baud at a 50 MHz clock, 434 clocks per bit)
+Drives the UART host link (115200 baud at the 60 MHz demo-board clock,
+521 clocks per bit)
 and checks framed command replies. All pin handling goes through plain
 integers so the tests run on cocotb 1.x and 2.x alike.
 """
@@ -9,8 +10,8 @@ import cocotb
 from cocotb.clock import Clock
 from cocotb.triggers import ClockCycles, RisingEdge
 
-CLKS_PER_BIT = 434
-CLK_NS = 20
+CLKS_PER_BIT = 521
+CLK_PS = 16666  # 60 MHz period in picoseconds
 
 
 def get_bit(value, bit):
@@ -34,9 +35,13 @@ async def uart_send(dut, byte):
 
 
 async def uart_recv(dut):
-    # Wait for the start bit.
+    # Wait for the start bit, bounded so a silent DUT fails the
+    # test instead of hanging the CI job.
+    waited = 0
     while get_bit(dut.uo_out.value, 0):
         await RisingEdge(dut.clk)
+        waited += 1
+        assert waited < 200000, "timeout waiting for UART start bit (DUT silent)"
     await ClockCycles(dut.clk, CLKS_PER_BIT // 2)
     assert get_bit(dut.uo_out.value, 0) == 0, "false start bit"
     byte = 0
@@ -61,7 +66,7 @@ async def send_cmd(dut, frame):
 
 @cocotb.test()
 async def test_protocol_emulator(dut):
-    clock = Clock(dut.clk, CLK_NS, units="ns")
+    clock = Clock(dut.clk, CLK_PS, units="ps")
     cocotb.start_soon(clock.start())
 
     dut.ena.value = 1
@@ -120,7 +125,7 @@ async def pio_write(dut, addr, data):
 @cocotb.test()
 async def test_pio_square_wave(dut):
     """Load the square-wave PIO program and check pin 6 toggles."""
-    clock = Clock(dut.clk, CLK_NS, units="ns")
+    clock = Clock(dut.clk, CLK_PS, units="ps")
     cocotb.start_soon(clock.start())
 
     dut.ena.value = 1
