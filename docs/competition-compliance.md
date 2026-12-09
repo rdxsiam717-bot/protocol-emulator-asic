@@ -1,83 +1,117 @@
 # Jane Street Protocol Emulator ASIC Competition: compliance checklist
 
-Checked against the competition page on 9 Dec 2026. Deadline:
-18 Jan 2027, 23:59 Anywhere on Earth. Internal submit target: 15 Jan 2027.
+Checked against the competition page and FAQ on 9 Dec 2026, updated
+10 Dec 2026 with measured results. Deadline: 18 Jan 2027, 23:59
+Anywhere on Earth. Internal submit target: 15 Jan 2027.
+RTL freeze: 14 Dec 2026; after that, docs, tests and README only,
+unless a flow error forces a fix.
 
 ## Hard requirements
 
 - [x] Open-source design in a public repository with RTL and tests.
   Repository: https://github.com/rdxsiam717-bot/protocol-emulator-asic
 - [x] Tiny Tapeout IHP 130nm CMOS5L flow, 8x4 tiles set in info.yaml.
-- [ ] Passing GDS build and precheck on the final commit. Version 1
-  hardening run in progress at last check; version 2 must pass before
-  submission.
+- [x] Passing GDS build and precheck at the 60 MHz target on the
+  queue-capture RTL: gds #74 (run 48350064390) and gds #67 (run
+  48348254048), applied CLOCK_PERIOD 16.667 ns quoted from the
+  resolved config, slow-corner setup worst slack +2.4682 ns, TNS 0.0,
+  0 violating endpoints, precheck 10/10 on both runs.
+- [ ] One final-candidate commit with gds, precheck 10/10 and
+  gl_test green in the same CI run. The gl_test elaboration failure
+  (missing ihp_dff_r, ihp_mux2, ihp_mux4 models) is root-caused to
+  the missing sg13cmos5l_udp.v primitives file in test/Makefile; the
+  include fix is prepared and its CI result will close this item.
+- [x] Final-RTL decision taken 10 Dec 2026 from gds #76 versus
+  #74: prefetch not measurably better overall (slow setup +0.1499
+  ns against +2.4682 ns, fast hold −0.0034 ns against +0.1000 ns,
+  fmax 65.3441 against 73.7580 MHz, stdcell 38,401 against 38,041,
+  utilisation 0.470083 against 0.467616, wirelength 2,307,886 um
+  against 2,173,475 um). Queue commit c36a6bf is final, prefetch
+  reverted, decision recorded in docs/isa-reference.md and
+  docs/verification.md. RTL hash
+  0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7.
 - [x] Reprogrammable after fabrication. Two PIO-style state machines
-  execute programs loaded over UART at runtime. Fixed SPI and I2C
-  engines remain as a convenience mode, and the programmable engines
-  cover UART, SPI, I2C and JTAG in the example programs.
+  execute programs loaded over UART at runtime; fixed SPI and I2C
+  engines remain as a convenience mode. The 64-word instruction
+  memory is two 32-word banks with a per-core bank bit, so the two
+  cores can run different banks concurrently (verified in the V2
+  bench).
 - [x] Architecture and instruction set documentation:
-  docs/isa-reference.md.
-- [x] Assembler and toolchain: tools/pioasm.py plus tools/host.py.
-- [x] Example programs: examples/ holds square wave, UART TX, UART RX,
-  SPI master with chip-select companion, SPI target, I2C write,
-  JTAG shift and a PS/2 receiver. Both controller and target roles
-  are covered.
-- [ ] Verification write-up: docs/verification.md, updated with final
-  numbers before submission.
-- [x] AI tool use described in the write-up, as the rules require.
-- [ ] Sign-up form submitted (answers prepared 9 Dec 2026; submission
-  sends no confirmation email, so Hriduan confirms by his own record).
-- [ ] Final submission form sent with the repository link. Jane Street
-  publishes the form closer to the deadline.
+  docs/isa-reference.md (instruction set, host protocol, register
+  map, capture queue semantics including depth 8 edge-cycles,
+  prefetch behaviour) and docs/design-plan.md.
+- [x] Assembler and toolchain: tools/pioasm.py, tools/host.py
+  (including reload-after-reset for the deselection case),
+  tools/usb_golden.py and tools/usb_decode_check.py.
+- [x] Example programs in examples/: UART TX and RX, SPI master
+  (modes 0-3), SPI with chip-select, SPI target, I2C write, JTAG
+  shift, PS/2 receiver, USB low-speed TX and RX with ACK, WS2812,
+  SWD read, 1-Wire. All rerun on the final RTL in the V2 bench.
+- [x] Verification write-up: docs/verification.md, with the
+  claims-and-bounds table (proved versus bounded to depth N labels),
+  the bugs table, the cell-count definition and reconciliation, and
+  the limits section.
+- [x] AI tool use described in the write-up, as the rules require
+  (Muse for implementation, Claude as reviewer; all decisions by
+  the author).
+- [x] Sign-up form submitted by Hriduan on 9 Dec 2026 (the form
+  sends no confirmation email).
+- [ ] Final submission form sent with the repository link. Jane
+  Street publishes the form closer to the deadline.
+- [ ] Gate-level simulation green on the final netlist (bounded CI
+  cocotb test, 2 tests; runtime stated from the run log).
 
 ## Judging criteria alignment
 
 - Unique functionality: two concurrent programmable pin engines with
-  IRQ synchronisation, open-drain support through direction control,
-  and a fixed-engine fallback mode, all behind one UART host link.
-- Novel verification: self-checking SystemVerilog testbenches with SPI
-  and I2C slave models, cocotb regression in CI, assembler-generated
-  program images loaded through the real host protocol in tests, and
-  formal proofs (Yosys SAT, depth 30) covering FIFO safety, stall
-  behaviour, program counter bounds and pin release on stop. A
-  generic Yosys synthesis of the full design gives about 17.6K
-  cells, inside the 8x4 tile budget of roughly 32K cells, ahead of
-  the real LibreLane run.
-- Stretch protocols: JTAG shift ships as an example program. USB and
-  10Mbit Ethernet stay out of scope for this entry; the pin engine
-  timing headroom (single-cycle instructions at 50 MHz, integer clock
-  division) leaves low-speed USB bit timing reachable in principle.
+  IRQ synchronisation and open-drain support through direction
+  control, a timestamped edge-capture unit (depth-8 arrival-ordered
+  queue, one delta record per pin, coalesced gap records), and a
+  fixed-engine fallback mode, all behind one UART host link.
+- Verification: self-checking SystemVerilog benches (73 engine
+  checks; V2 bench with assembler-generated programs loaded through
+  the real host protocol), cocotb regression in CI, and formal
+  proofs on the capture unit (P1, P3, P4 proved by ABC PDR on the
+  reduced model; P2 and P5 inconclusive, bounded to depth 14 by
+  BMC; covers 5/5 reachable). Full bounds table in
+  docs/verification.md and formal/logs/formal_queue_2026-12-10.md.
+- Stretch protocols: low-speed USB is implemented as example
+  programs (TX, RX, ACK handshake, CRC-16/USB check value 0xB4C8
+  verified against the catalogue value). 10Mbit Ethernet is out of
+  scope for this entry.
 
 ## Technical constraints from the competition page
 
 - 24 digital pins: the design uses ui[0], uo[0..4] and uio[0..7].
 - 1.2 V supply only for 8x4: no analogue or higher-voltage features.
-- Demo board clock measured at 60 MHz from the RP2350. The UART
-  divider is host-programmable (registers 0x07 and 0x08, reset
-  default 434 for 50 MHz); the host tool sets 521 for the 60 MHz
-  board clock, and the regression bench verifies a PING exchange
-  at the 60 MHz divider. The divider commits only while the UART
-  is idle, so the change never garbles its own reply.
-- State is lost when the design is deselected. The host tool reloads
-  programs on each connection, which matches the intended demo flow.
-- External parts belong on a Pmod and must be documented. I2C examples
-  need pull-up resistors on SCL and SDA; docs/info.md states this.
-- SRAM macros are allowed but unused; instruction memory is 32x16
-  registers, which keeps the design inside the standard flow.
+- Demo board clock 60 MHz from the RP2350. The design closes timing
+  at CLOCK_PERIOD 16.667 ns with +2.4682 ns slow-corner margin
+  (gds #74). UART divider defaults to 521 (115200 baud at 60 MHz)
+  and is host-programmable through registers 0x07 and 0x08,
+  committing only while the UART is idle. Measured baud errors from
+  the V2 bench: 9600 baud measured 9609 (+0.09%), 460800 measured
+  461467 (+0.14%).
+- State is lost when the design is deselected. tools/host.py
+  reload_after_reset reloads programs on each connection.
+- External parts belong on a Pmod and must be documented. I2C
+  examples need pull-up resistors on SCL and SDA; docs/info.md
+  states this.
+- SRAM macros are allowed but unused; instruction memory is 64x16
+  registers in two banks, inside the standard flow.
 - Sign-off means a clean Tiny Tapeout flow and precheck, with
-  gate-level simulation strongly recommended. Gate-level simulation
-  joins the verification plan once version 2 hardens.
+  gate-level simulation strongly recommended. Precheck passes 10/10
+  on the queue RTL; gate-level simulation closes with the gl_test
+  fix above.
 
 ## Remaining work before submission
 
-1. Confirm version 2 GDS and precheck pass; fix any timing or area
-   failures.
-2. ~~Add the 60 MHz UART timing option~~ Done 9 Dec 2026: host
-   programmable divider, verified at 521 in simulation.
-3. ~~Formal verification pass~~ Done 9 Dec 2026: eight assertions
-   proved with Yosys SAT at depth 30.
-4. Gate-level simulation of the hardened netlist.
-5. Host demo script run end to end in simulation, plus a short demo
-   video if time allows (optional under the rules).
-6. Final verification write-up with measured numbers.
-7. Submit through the final form once Jane Street publishes it.
+1. ~~Final-RTL decision from gds #76 versus #74~~ Done 10 Dec
+   2026: queue commit c36a6bf final, prefetch reverted.
+2. gl_test green in the same run as a passing gds and precheck;
+   record the final-candidate hash, run IDs, applied clock period,
+   per-corner slack, utilisation and cell count.
+3. RTL freeze on 14 Dec 2026.
+4. Final verification numbers in docs/verification.md; README pass.
+5. Optional short demo video.
+6. Submit through the final form once Jane Street publishes it,
+   by the internal target of 15 Jan 2027.

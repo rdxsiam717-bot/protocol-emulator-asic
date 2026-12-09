@@ -128,6 +128,18 @@ bank.
 0x16 capture configuration, 0x17 capture pin mask, 0x18 capture drop
 count (read). See the capture section below.
 
+Instruction timing is one instruction per state-machine cycle,
+including taken jumps whose condition depends on a pin sampled
+that cycle. LOAD_IMEM writes take effect for the next fetch of
+that address, including writes made while a state machine is
+stopped or restarted, which take effect before its first executed
+instruction. A prefetch-register variant was built and hardened
+(gds #76) but reverted on 10 Dec 2026: it improved worst
+reg-to-reg slack yet moved the limiter to the pin-input
+fetch-address path, cutting the slow-corner margin from
++2.4682 ns to +0.1499 ns and failing hold by 0.0034 ns at the
+fast corner. The queue-capture RTL (commit c36a6bf) is final.
+
 `tools/host.py` wraps this protocol. `tools/pioasm.py` assembles
 programs. Example programs in `examples/` cover a square wave, UART
 transmit, UART receive, SPI with a chip-select companion state machine,
@@ -152,7 +164,16 @@ counter wraps fall inside that event's true delta. Host time
 advances by gap count * 65,536 + delta for each event, which
 reconstructs exact detection times across wraps. Records emit in
 detection-time order, lowest pin winning ties, so deltas never go
-negative.
+negative. Pending edges wait in an arrival-ordered queue of depth
+8 edge-cycles (up to 64 pin events): each queue entry holds one
+cycle's pin mask with its latched timestamp, and the head entry
+drains one pin per record, lowest pin first. The first record of
+an entry carries the true delta since the previous event; the
+remaining records of that entry carry delta zero. A pin may edge
+again while its earlier entry is still queued, and each such edge
+queues as its own entry. When the queue is full, a new edge-cycle
+is dropped: the drop count grows by the number of pins edging that
+cycle and the overflow flag sets.
 
 Capture registers, per state machine (selected by 0x03):
 0x16 configuration. Write bit0 enable, bit1 counter reset (also
@@ -161,10 +182,11 @@ drop statistics, bits [4:3] polarity (00 both edges, 01 rising
 only, 10 falling only). Read bit0 enable, bit1 overflow flag.
 0x17 pin mask: bit per pin, 1 captures that pin.
 0x18 drop count (read): saturating 8-bit count of dropped edges.
-An edge is dropped only when its pin already has a record waiting
-to emit. A pending record waits while the FIFO is full, and it
-takes a freed FIFO slot ahead of a core PUSH, which stalls for that
-one cycle and loses nothing. Drops set the sticky overflow flag.
+An edge-cycle is dropped only when the queue already holds 8
+edge-cycles and no slot frees that cycle. A pending record waits
+while the FIFO is full, and it takes a freed FIFO slot ahead of a
+core PUSH, which stalls for that one cycle and loses nothing.
+Drops set the sticky overflow flag.
 
 All pins share one capture latency of two system-clock cycles.
 External pins pass a two-flop synchronizer; core-driven pins are
