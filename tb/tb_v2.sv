@@ -131,6 +131,98 @@ module tb_v2;
         end
     endtask
 
+    // Capture test helpers.
+    logic [31:0] cap_recs [0:63];
+    int cap_n;
+    int cap_found;
+    int cap_delta;
+    logic [7:0] cap_byte;
+    logic [7:0] byte_v;
+    logic cap_start_ok, cap_stop_ok;
+
+    task automatic cap_pop_all(input int sm);
+        logic [7:0] st;
+        int guard;
+        begin
+            cap_n = 0;
+            guard = 0;
+            pio_write(8'h03, sm[7:0]);
+            pio_read(8'h11, st);
+            while (st[3] == 1'b0 && guard < 64) begin
+                fifo_pop32(sm, cap_recs[cap_n]);
+                cap_n = cap_n + 1;
+                guard = guard + 1;
+                pio_write(8'h03, sm[7:0]);
+                pio_read(8'h11, st);
+            end
+        end
+    endtask
+
+    task automatic uart_bit(input logic b);
+        begin
+            uio_in[4] = b;
+            #8680;  // 434 cycles at 20 ns
+        end
+    endtask
+
+    // Reconstruct absolute edge times for pin 4 and sample mid-bit.
+    task automatic cap_decode_uart(output logic [7:0] byte_out);
+        int abs_t [0:63];
+        int dir_t [0:63];
+        int m, t, lvl, start_t, k;
+        begin
+            m = 0; t = 0;
+            for (int j = 0; j < cap_n; j++) begin
+                if (cap_recs[j][31]) t = t + 65536;
+                else begin
+                    t = t + cap_recs[j][15:0];
+                    if (cap_recs[j][30:28] == 3'd4) begin
+                        abs_t[m] = t;
+                        dir_t[m] = cap_recs[j][27];
+                        m = m + 1;
+                    end
+                end
+            end
+            start_t = abs_t[0];
+            byte_out = 8'd0;
+            for (k = 0; k < 8; k++) begin
+                t = start_t + 434 + 217 + k * 434;
+                lvl = 0;
+                for (int j = 0; j < m; j++)
+                    if (abs_t[j] <= t) lvl = dir_t[j];
+                byte_out[k] = lvl[0];
+            end
+        end
+    endtask
+
+    task automatic cap_decode_i2c(output logic start_ok, output logic stop_ok);
+        int t, scl, j;
+        begin
+            start_ok = 1'b0; stop_ok = 1'b0;
+            t = 0; scl = 1;
+            for (j = 0; j < cap_n; j++) begin
+                if (cap_recs[j][31]) t = t + 65536;
+                else begin
+                    t = t + cap_recs[j][15:0];
+                    if (cap_recs[j][30:28] == 3'd5) scl = cap_recs[j][27];
+                    if (cap_recs[j][30:28] == 3'd6 && cap_recs[j][27] == 1'b0
+                        && scl == 1) start_ok = 1'b1;
+                    if (cap_recs[j][30:28] == 3'd6 && cap_recs[j][27] == 1'b1
+                        && scl == 1) stop_ok = 1'b1;
+                end
+            end
+        end
+    endtask
+
+    task automatic pio_read(input logic [7:0] addr, output logic [7:0] data);
+        begin
+            send_frame(8'h09, 8'd1, addr, 8'd0, 8'd0, 8'd0);
+            expect_byte(8'h89, "PIO_READ resp");
+            expect_byte(8'h01, "PIO_READ len");
+            uart_recv(data);
+        end
+    endtask
+
     task automatic write_reg(input logic [7:0] addr, input logic [7:0] data);
         begin
             send_frame(8'h02, 8'd2, addr, data, 8'd0, 8'd0);
@@ -140,8 +232,15 @@ module tb_v2;
     endtask
 
     // Load a program hex file into instruction memory at base 0.
-    logic [15:0] prog [0:31];
+    logic [15:0] prog [0:63];
     task automatic load_program(input string fname, input int nwords);
+        begin
+            load_program_at(fname, 0, nwords);
+        end
+    endtask
+
+    task automatic load_program_at(input string fname, input int addr,
+                                   input int nwords);
         int i, chunk, base;
         begin
             for (i = 0; i < 32; i++) prog[i] = 16'h0000;
@@ -151,7 +250,7 @@ module tb_v2;
                 chunk = (nwords - base > 7) ? 7 : (nwords - base);
                 uart_send(8'h0A);
                 uart_send(1 + 2*chunk);
-                uart_send(base[7:0]);
+                uart_send((addr + base));
                 for (i = 0; i < chunk; i++) begin
                     uart_send(prog[base+i][7:0]);
                     uart_send(prog[base+i][15:8]);
@@ -324,6 +423,10 @@ module tb_v2;
     logic [7:0]  miso_captured;
     logic [10:0] ps2_frame;
     logic [7:0]  ps2_byte;
+    logic [31:0] usb_rx0, usb_rx1, usb_rx2;
+    logic [31:0] usb_exp, usb_got;
+    logic        usb_ok;
+    `include "usb_packet.vh"
     int i;
 
     initial begin
@@ -470,6 +573,61 @@ module tb_v2;
         check(word[1] === 1'b1, "ps2 parity bit one");
         check(word[0] === 1'b1, "ps2 stop bit one");
         sm_stop(0);
+
+        // ---- USB low-speed loopback: SM0 transmits, SM1 receives ----
+        load_program("examples/usb_ls_rx.hex", 4);
+        load_program_at("examples/usb_ls_tx.hex", 16, 5);
+        sm_start(1, 16'd1, 5'd0, 5'd2, 5'd3,
+                 3'd0, 4'd1, 3'd0, 4'd1, 3'd0,
+                 1'b0, 1'b1, 1'b0, 1'b1);
+        pio_write(8'h03, 8'd0);
+        pio_write(8'h0D, 8'd32);
+        fifo_push32(0, USB_WORD0);
+        fifo_push32(0, USB_WORD1);
+        fifo_push32(0, USB_WORD2);
+        // Start SM0 without the FIFO flush sm_start performs, so the
+        // preloaded packet survives (UART pushes are far slower than
+        // the 660 ns symbol period, so loading after enable starves).
+        pio_write(8'h03, 8'd0);
+        pio_write(8'h05, 8'd1);
+        pio_write(8'h06, 8'd0);
+        pio_write(8'h07, 8'd19);
+        pio_write(8'h08, 8'd20);
+        pio_write(8'h09, {1'b0, 4'd2, 3'd0});
+        pio_write(8'h0A, {1'b0, 4'd2, 3'd0});
+        pio_write(8'h0B, {2'b0, 3'd0, 3'd0});
+        pio_write(8'h0C, {4'b0, 1'b0, 1'b1, 1'b0, 1'b1});
+        pio_write(8'h14, 8'd16);
+        pio_write(8'h04, 8'h02);  // restart, no flush
+        fork
+            begin
+                @(posedge uio_out[0]);
+                t1 = $time;
+                @(posedge uio_out[0]);
+                t2 = $time;
+            end
+            begin
+                pio_write(8'h04, 8'h01);  // enable (TX starts at once)
+            end
+        join
+        check(t2 - t1 == 1320, "usb bit period 660 ns (two SYNC bits)");
+        #40000;
+        fifo_pop32(1, usb_rx0);
+        fifo_pop32(1, usb_rx1);
+        fifo_pop32(1, usb_rx2);
+        usb_ok = 1'b1;
+        for (i = 0; i < USB_SYMBOLS; i++) begin
+            usb_exp = (i < 16) ? ((USB_WORD0 >> (2*i)) & 3) :
+                      (i < 32) ? ((USB_WORD1 >> (2*(i-16))) & 3) :
+                                 ((USB_WORD2 >> (2*(i-32))) & 3);
+            usb_got = (i < 16) ? ((usb_rx0 >> (2*i)) & 3) :
+                      (i < 32) ? ((usb_rx1 >> (2*(i-16))) & 3) :
+                                 ((usb_rx2 >> (2*(i-32))) & 3);
+            if (usb_got !== usb_exp[1:0]) usb_ok = 1'b0;
+        end
+        check(usb_ok, "usb loopback symbol stream matches");
+        sm_stop(0);
+        sm_stop(1);
 
         // ---- JTAG shift: TDI 0xDE, TDO pattern 0x96 ----
         tdo_pattern = 8'h96;
