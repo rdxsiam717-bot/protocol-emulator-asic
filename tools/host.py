@@ -140,6 +140,31 @@ class Chip:
         data = self.command(0x0C)
         return int.from_bytes(data, "little")
 
+    def reload_after_reset(self, programs):
+        """Restore PIO state after reset or deselection.
+
+        The chip keeps no state across reset or deselection:
+        PIN_MODE returns to the fixed engines and instruction
+        memory and state-machine configuration are lost. This
+        replays the full bring-up: PING, PIN_MODE to PIO, load
+        each program, configure and start its state machine.
+
+        programs: list of dicts with keys words (list of ints),
+        base (load address, default 0), sm (0 or 1), bank
+        (default 0), and configure_sm keyword arguments.
+        """
+        self.ping()
+        self.set_pin_mode(True)
+        for prog in programs:
+            self.load_program(prog["words"], base=prog.get("base", 0))
+        for prog in programs:
+            sm = prog.get("sm", 0)
+            self.select_sm(sm)
+            self.pio_write(0x15, prog.get("bank", 0))
+            cfg = {k: v for k, v in prog.items()
+                   if k not in ("words", "base", "sm", "bank")}
+            self.configure_sm(sm, **cfg)
+
     def sm_status(self, sm):
         self.select_sm(sm)
         return self.pio_read(R_STATUS)
