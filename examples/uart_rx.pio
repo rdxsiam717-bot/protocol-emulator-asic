@@ -1,5 +1,6 @@
 ; UART receiver, 8N1, LSB first.
-; Configure: in_base = RX pin, in_shift_right = 1, clkdiv = 31 at 50 MHz.
+; Configure: in_base = RX pin, in_shift_right = 1, clkdiv = 37 at 60 MHz
+; (31 at 50 MHz).
 ; One bit lasts 14 state-machine cycles. Received byte lands in bits [7:0]
 ; of the pushed FIFO word.
 .program uart_rx
