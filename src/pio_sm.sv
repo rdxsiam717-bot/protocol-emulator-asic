@@ -58,6 +58,7 @@ module pio_sm (
     output logic        stalled
 );
     logic [4:0]  pc;
+    logic [15:0] instr_reg;
     logic [31:0] x_reg, y_reg;
     logic [31:0] isr, osr;
     logic [5:0]  isr_cnt, osr_cnt;
@@ -65,12 +66,23 @@ module pio_sm (
     logic [15:0] div_cnt;
     logic        stall_r;
 
-    assign imem_addr = pc;
     assign pc_out = pc;
     assign stalled = stall_r;
 
+    // Prefetch register: instr_reg holds the instruction at pc,
+    // fetched during the previous cycle. Execution decodes
+    // instr_reg while the fetch address for the next instruction
+    // is computed from it, so the fetch path (condition, next-pc
+    // select, instruction-memory mux, instr_reg) and the execute
+    // path (decode, datapath, registers) no longer chain through
+    // each other. One fetch per cycle, no bubble: a jump target
+    // comes from instr_reg itself, and only the taken select
+    // waits for a pin sampled this cycle. Instruction timing is
+    // unchanged; each instruction still executes in one cycle.
+    // A host write to the already-prefetched next instruction
+    // takes effect one cycle later than a combinational fetch.
     logic [15:0] instr;
-    assign instr = imem_data;
+    assign instr = instr_reg;
     logic [2:0]  opcode;
     assign opcode = instr[15:13];
     logic [4:0]  delay;
@@ -195,12 +207,50 @@ module pio_sm (
     logic [4:0] pc_next_wrap;
     assign pc_next_wrap = (pc == wrap_top) ? wrap_bottom : (pc + 5'd1);
 
+    // Next-pc computation for the fetch address. Mirrors the
+    // pc assignments in the execute block below: a stalling
+    // instruction refetches itself, a taken jump fetches its
+    // target, OUT/MOV to PC fetch the loaded address, and
+    // everything else fetches the wrap successor.
+    logic stall_next;
+    always_comb begin
+        case (opcode)
+            3'b001: stall_next = !wait_done;
+            3'b011: stall_next = autopull && osr_cnt == 6'd0;
+            3'b010: stall_next = autopush &&
+                        (isr_cnt + shift_n >= push_thresh) && rx_full;
+            3'b100: stall_next = oper[7] ? (tx_empty && oper[5] &&
+                           !(oper[6] && osr_cnt != 6'd0))
+                        : (rx_full && oper[5]);
+            3'b110: stall_next = !oper[7] && oper[6] && irq_in[oper[1:0]];
+            default: stall_next = 1'b0;
+        endcase
+    end
+
+    logic [4:0] pc_next_exec;
+    always_comb begin
+        if (stall_next)
+            pc_next_exec = pc;
+        else if (opcode == 3'b000 && jmp_take)
+            pc_next_exec = oper[4:0];
+        else if (opcode == 3'b011 && oper[7:5] == 3'd4)
+            pc_next_exec = out_value[4:0];
+        else if (opcode == 3'b101 && oper[7:5] == 3'd4)
+            pc_next_exec = mov_src[4:0];
+        else
+            pc_next_exec = pc_next_wrap;
+    end
+
+    assign imem_addr = restart ? start_addr
+                     : ((tick && delay_cnt == 5'd0) ? pc_next_exec : pc);
+
     integer k;
     logic [31:0] shifted;
 
     always_ff @(posedge clk) begin
         if (!rst_n) begin
             pc <= 5'd0;
+            instr_reg <= 16'b0;
             x_reg <= 32'b0; y_reg <= 32'b0;
             isr <= 32'b0; osr <= 32'b0;
             isr_cnt <= 6'd0; osr_cnt <= 6'd0;
@@ -218,6 +268,7 @@ module pio_sm (
 
             if (restart) begin
                 pc <= start_addr;
+                instr_reg <= imem_data;
                 x_reg <= 32'b0; y_reg <= 32'b0;
                 isr <= 32'b0; osr <= 32'b0;
                 isr_cnt <= 6'd0; osr_cnt <= 6'd0;
@@ -229,7 +280,10 @@ module pio_sm (
             end else if (!enable) begin
                 // A stopped state machine releases its pins, so a
                 // program that ran earlier cannot mask the inputs of
-                // the next one through the combined pin state.
+                // the next one through the combined pin state. The
+                // prefetch register tracks imem[pc] while stopped,
+                // so a host rewrite during the stop is honoured.
+                instr_reg <= imem_data;
                 pin_oe  <= 8'b0;
                 pin_out <= 8'b0;
             end else if (enable) begin
@@ -239,6 +293,7 @@ module pio_sm (
                     div_cnt <= div_cnt + 16'd1;
 
                 if (tick) begin
+                    instr_reg <= imem_data;
                     if (delay_cnt != 5'd0) begin
                         delay_cnt <= delay_cnt - 5'd1;
                         stall_r <= 1'b0;
