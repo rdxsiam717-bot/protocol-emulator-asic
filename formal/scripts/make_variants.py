@@ -50,6 +50,12 @@ open(f"{W}/fcap_red_nocov.sv", "w").write(nocov)
 p134 = off(off(nocov, P2, "P2"), P5, "P5")
 open(f"{W}/fcap_red_p134.sv", "w").write(p134)
 
+p2only = off(off(nocov, P134, "P1/P3/P4"), P5, "P5")
+open(f"{W}/fcap_red_p2only.sv", "w").write(p2only)
+
+p5only = off(off(nocov, P134, "P1/P3/P4"), P2, "P2")
+open(f"{W}/fcap_red_p5only.sv", "w").write(p5only)
+
 ts3 = p134.replace("logic [1:0] ts;", "logic [2:0] ts;")
 ts3 = ts3.replace("capture_unit #(.TS_W(2))", "capture_unit #(.TS_W(3))")
 ts3 = ts3.replace("ts <= ts + 2'd1;", "ts <= ts + 3'd1;")
