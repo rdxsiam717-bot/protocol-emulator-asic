@@ -122,10 +122,12 @@ low/high (high commits and advances), 0x03 state-machine select,
 address register, so pin setup instructions placed at the start
 address run again on every restart before the wrap loop takes over.
 
+
 `tools/host.py` wraps this protocol. `tools/pioasm.py` assembles
 programs. Example programs in `examples/` cover a square wave, UART
 transmit, UART receive, SPI with a chip-select companion state machine,
-an open-drain I2C write and a JTAG shift.
+an open-drain I2C write, a JTAG shift, SPI target, PS/2 receive, and
+USB low-speed transmit and receive.
 
 ## Design limits
 
