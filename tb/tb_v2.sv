@@ -42,13 +42,22 @@ module tb_v2;
     logic        ps2_active = 0;
     logic        ps2_data = 1, ps2_clk = 1;
 
+    // Capture tests drive the pins directly through cap_drive so
+    // the protocol models above cannot override the stimulus.
+    logic        cap_mode = 0;
+    logic  [7:0] cap_drive = 8'h00;
+
     always @* begin
-        uio_in[0] = ps2_active ? ps2_data : (spi_slave_active ? tb_sck : 1'b0);
-        uio_in[1] = ps2_active ? ps2_clk : (spi_slave_active ? tb_mosi : 1'b0);
-        uio_in[2] = jtag_active ? tdo_drive : spi_miso;
-        uio_in[3] = spi_slave_active ? tb_cs_n : rx_drive;
-        uio_in[4] = scl;
-        uio_in[5] = sda;
+        if (cap_mode) begin
+            uio_in = cap_drive;
+        end else begin
+            uio_in[0] = ps2_active ? ps2_data : (spi_slave_active ? tb_sck : 1'b0);
+            uio_in[1] = ps2_active ? ps2_clk : (spi_slave_active ? tb_mosi : 1'b0);
+            uio_in[2] = jtag_active ? tdo_drive : spi_miso;
+            uio_in[3] = spi_slave_active ? tb_cs_n : rx_drive;
+            uio_in[4] = scl;
+            uio_in[5] = sda;
+        end
     end
 
     int errors = 0;
@@ -133,6 +142,8 @@ module tb_v2;
 
     // Capture test helpers.
     logic [31:0] cap_recs [0:63];
+    logic [31:0] cap_word;
+    int cap_gaps;
     int cap_n;
     int cap_found;
     int cap_delta;
@@ -145,12 +156,17 @@ module tb_v2;
         int guard;
         begin
             cap_n = 0;
+            cap_gaps = 0;
             guard = 0;
             pio_write(8'h03, sm[7:0]);
             pio_read(8'h11, st);
             while (st[3] == 1'b0 && guard < 64) begin
-                fifo_pop32(sm, cap_recs[cap_n]);
-                cap_n = cap_n + 1;
+                fifo_pop32(sm, cap_word);
+                if (cap_word[31]) cap_gaps = cap_gaps + 1;
+                else begin
+                    cap_recs[cap_n] = cap_word;
+                    cap_n = cap_n + 1;
+                end
                 guard = guard + 1;
                 pio_write(8'h03, sm[7:0]);
                 pio_read(8'h11, st);
@@ -160,7 +176,7 @@ module tb_v2;
 
     task automatic uart_bit(input logic b);
         begin
-            uio_in[4] = b;
+            cap_drive[4] = b;
             #8680;  // 434 cycles at 20 ns
         end
     endtask
@@ -629,19 +645,6 @@ module tb_v2;
         sm_stop(0);
         sm_stop(1);
 
-        // ---- IMEM bank 1: square wave loaded at address 32 ----
-        load_program_at("examples/square_wave.hex", 32, 3);
-        pio_write(8'h03, 8'd0);
-        pio_write(8'h15, 8'd1);  // SM0 bank 1
-        sm_start(0, 16'd10, 5'd0, 5'd1, 5'd2, 3'd6, 4'd1, 3'd6, 4'd1, 3'd0,
-                 1'b0, 1'b0, 1'b0, 1'b0);
-        @(posedge uio_out[6]); t1 = $time;
-        @(posedge uio_out[6]); t2 = $time;
-        check(t2 - t1 == 6400, "bank 1 square wave period 320 clocks");
-        sm_stop(0);
-        pio_write(8'h03, 8'd0);
-        pio_write(8'h15, 8'd0);  // back to bank 0
-
         // ---- JTAG shift: TDI 0xDE, TDO pattern 0x96 ----
         tdo_pattern = 8'h96;
         tdo_drive = 1'b1;  // pattern bit 7 presented before first TCK rise
@@ -657,6 +660,229 @@ module tb_v2;
         check(word[7:0] === 8'h96, "jtag program TDO byte 0x96");
         sm_stop(0);
 
+        // ---- IMEM banks: different programs at address 0 and 32 ----
+        // bank_slow (64 SM cycles) at 0, square_wave (32 SM cycles) at 32.
+        // Running bank 0 after bank 1 proves the two banks hold separate
+        // programs; a single 32-word memory would alias address 32 onto 0
+        // and the bank 0 run would show the square-wave period instead.
+        load_program_at("examples/bank_slow.hex", 0, 3);
+        load_program_at("examples/square_wave.hex", 32, 3);
+        pio_write(8'h03, 8'd0);
+        pio_write(8'h15, 8'd1);  // SM0 bank 1
+        sm_start(0, 16'd10, 5'd0, 5'd1, 5'd2, 3'd6, 4'd1, 3'd6, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b0, 1'b0);
+        @(posedge uio_out[6]); t1 = $time;
+        @(posedge uio_out[6]); t2 = $time;
+        check(t2 - t1 == 6400, "bank 1 square wave period 320 clocks");
+        sm_stop(0);
+        pio_write(8'h03, 8'd0);
+        pio_write(8'h15, 8'd0);  // back to bank 0
+        sm_start(0, 16'd10, 5'd0, 5'd1, 5'd2, 3'd6, 4'd1, 3'd6, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b0, 1'b0);
+        @(posedge uio_out[6]); t1 = $time;
+        @(posedge uio_out[6]); t2 = $time;
+        check(t2 - t1 == 12800, "bank 0 slow wave period 640 clocks");
+        sm_stop(0);
+
+        // ---- Timestamped edge capture (capture_unit) ----
+        cap_mode = 1;
+        cap_drive = 8'h00;
+        tdo_drive = 1'b0;
+        jtag_active = 0;
+        // helper state in cap_recs/cap_n (declared at module level)
+
+        // 1) Single edge on each pin, both polarities.
+        pio_write(8'h03, 8'd1);
+        pio_write(8'h17, 8'hFF);
+        pio_write(8'h16, 8'h03);  // enable + counter reset, both edges
+        for (i = 0; i < 8; i++) begin
+            pio_write(8'h16, 8'h03);  // fresh counter epoch per pin
+            cap_pop_all(1);
+            cap_drive[i] = 1'b1;
+            #400;
+            cap_drive[i] = 1'b0;
+            #400;
+            cap_pop_all(1);
+            check(cap_n == 2, "capture two records per pin toggle");
+            check(cap_recs[0][30:28] == i[2:0] && cap_recs[0][27] == 1'b1,
+                  "capture rising record pin and direction");
+            check(cap_recs[1][30:28] == i[2:0] && cap_recs[1][27] == 1'b0,
+                  "capture falling record pin and direction");
+            check(cap_recs[1][15:0] >= 18 && cap_recs[1][15:0] <= 22,
+                  "capture delta about 20 cycles");
+        end
+
+        // 2) Polarity filtering.
+        pio_write(8'h16, 8'h0B);  // enable + reset + rising only (01<<3)
+        cap_drive[1] = 1'b1; #400; cap_drive[1] = 1'b0; #400;
+        cap_pop_all(1);
+        check(cap_n == 1 && cap_recs[0][27] == 1'b1, "capture rising-only polarity");
+        pio_write(8'h16, 8'h13);  // enable + reset + falling only (10<<3)
+        cap_drive[1] = 1'b1; #400; cap_drive[1] = 1'b0; #400;
+        cap_pop_all(1);
+        check(cap_n == 1 && cap_recs[0][27] == 1'b0, "capture falling-only polarity");
+
+        // 3) Simultaneous edges on pins 2 and 5.
+        pio_write(8'h16, 8'h03);
+        cap_drive[2] = 1'b1; cap_drive[5] = 1'b1;
+        #600;
+        cap_pop_all(1);
+        check(cap_n == 2, "capture simultaneous edges count");
+        check(cap_recs[0][30:28] == 3'd2 && cap_recs[1][30:28] == 3'd5,
+              "capture simultaneous pin order");
+        check(cap_recs[1][15:0] == 16'd0, "capture simultaneous second delta zero");
+        cap_drive[2] = 1'b0; cap_drive[5] = 1'b0;
+        #400; cap_pop_all(1);
+
+        // 4) Back-to-back edges one cycle apart (pins 4 then 6).
+        @(negedge clk); cap_drive[4] = 1'b1;
+        @(negedge clk); cap_drive[6] = 1'b1;
+        #600;
+        cap_pop_all(1);
+        check(cap_n == 2, "capture back-to-back count");
+        check(cap_recs[1][15:0] == 16'd1, "capture back-to-back delta one cycle");
+        cap_drive[4] = 1'b0; cap_drive[6] = 1'b0;
+        #400; cap_pop_all(1);
+
+        // 5) A span longer than one counter wrap emits a gap
+        // marker carrying the whole wraps inside the true delta.
+        pio_write(8'h16, 8'h03);
+        #2800000;  // 140,000 cycles: two full 16-bit wraps
+        cap_drive[0] = 1'b1;
+        #600;
+        cap_pop_all(1);
+        check(cap_gaps == 1, "capture gap marker record");
+        check(cap_n == 1 && cap_recs[0][30:28] == 3'd0,
+              "capture event after gap");
+        // True span is about 165,000 cycles (140,000 wait plus the
+        // reset write's return latency): two whole wraps ride in
+        // the gap record and the delta field holds the remainder,
+        // so gap count * 65,536 + delta reconstructs the span.
+        check(cap_recs[0][15:0] >= 8000 && cap_recs[0][15:0] <= 45000,
+              "capture delta remainder after two wraps");
+        cap_drive[0] = 1'b0;
+        #400; cap_pop_all(1);
+
+        // 6) Overflow: 12 toggles without popping (FIFO depth 4).
+        pio_write(8'h16, 8'h03);
+        for (i = 0; i < 12; i++) begin
+            cap_drive[0] = ~cap_drive[0];
+            #200;
+        end
+        pio_read(8'h16, byte_v);
+        check(byte_v[1] === 1'b1, "capture overflow flag set");
+        pio_read(8'h18, byte_v);
+        check(byte_v >= 8'd5, "capture drop count at least five");
+        pio_write(8'h16, 8'h05);  // enable + clear stats
+        pio_read(8'h16, byte_v);
+        check(byte_v[1] === 1'b0, "capture overflow cleared");
+        pio_read(8'h18, byte_v);
+        check(byte_v === 8'd0, "capture drop count cleared");
+        cap_pop_all(1);
+        cap_drive[0] = 1'b0;
+        #400; cap_pop_all(1);
+
+        // 7) Latched timestamp: core pushes delay capture emits.
+        load_program("examples/capture_stress.hex", 3);
+        pio_write(8'h03, 8'd0);
+        pio_write(8'h17, 8'h08);  // capture mask: pin 3 only
+        pio_write(8'h16, 8'h03);
+        sm_start(0, 16'd1, 5'd0, 5'd0, 5'd2, 3'd0, 4'd1, 3'd0, 4'd1, 3'd0,
+                 1'b0, 1'b0, 1'b0, 1'b0);
+        fifo_push32(0, 32'h12345678);
+        fifo_push32(0, 32'h12345678);
+        fifo_push32(0, 32'h12345678);
+        fifo_push32(0, 32'h12345678);
+        cap_found = 0;
+        cap_delta = 0;
+        cap_gaps = 0;
+        // Pop core words continuously in parallel so the capture
+        // records compete for freed slots under core traffic. The
+        // two pin edges are 700,000 cycles apart (several host pop
+        // periods, so the rising record is delayed by core pushes
+        // before a slot frees); its latched timestamp must still
+        // make the reconstructed falling delta read 700,000.
+        fork
+            begin : stress_popper
+                for (i = 0; i < 200 && cap_found < 2; i++) begin
+                    fifo_pop32(0, word);
+                    if (word[31] == 1'b1 && cap_found == 1)
+                        cap_gaps = cap_gaps + word[7:0];
+                    if (word != 32'h12345678 && word[31] == 1'b0
+                        && word[30:28] == 3'd3) begin
+                        cap_found = cap_found + 1;
+                        if (cap_found == 2)
+                            cap_delta = cap_gaps * 65536 + word[15:0];
+                    end
+                    fifo_push32(0, 32'h12345678);
+                end
+            end
+            begin : stress_edges
+                #2000;
+                cap_drive[3] = 1'b1;
+                #14000000;  // 700,000 cycles: several host pop periods
+                cap_drive[3] = 1'b0;
+            end
+        join
+        check(cap_found == 2, "capture records survive core traffic");
+        check(cap_delta >= 699997 && cap_delta <= 700003,
+              "capture latched delta exact under core delay");
+        sm_stop(0);
+        pio_write(8'h03, 8'd0);
+        pio_write(8'h16, 8'h00);
+
+        // 8) Reset behavior.
+        pio_write(8'h03, 8'd1);
+        pio_write(8'h16, 8'h03);
+        cap_drive[2] = 1'b1;
+        #400;
+        rst_n = 1'b0;
+        #200;
+        rst_n = 1'b1;
+        #1000;
+        pio_write(8'h03, 8'd1);
+        pio_read(8'h16, byte_v);
+        check(byte_v[0] === 1'b0 && byte_v[1] === 1'b0,
+              "capture disabled and cleared after reset");
+        pio_read(8'h11, byte_v);
+        check(byte_v[3] === 1'b1, "capture RX empty after reset");
+        cap_drive[2] = 1'b0;
+
+        // 9) Demo: capture a UART frame on pin 4, decode in TB.
+        pio_write(8'h03, 8'd1);
+        pio_write(8'h17, 8'h10);  // pin 4 only
+        cap_drive[4] = 1'b1;      // idle high before enabling
+        #2000;
+        pio_write(8'h16, 8'h03);
+        #2000;
+        uart_bit(1'b0);            // start
+        uart_bit(1'b1); uart_bit(1'b0); uart_bit(1'b0); uart_bit(1'b0);
+        uart_bit(1'b0); uart_bit(1'b0); uart_bit(1'b1); uart_bit(1'b0);
+        uart_bit(1'b1);            // stop (0x41 LSB first)
+        #2000;
+        cap_pop_all(1);
+        cap_decode_uart(cap_byte);
+        check(cap_byte === 8'h41, "demo capture decodes UART 0x41");
+
+        // 10) Demo: capture I2C start and stop (SCL pin 5, SDA pin 6).
+        pio_write(8'h17, 8'h60);
+        pio_write(8'h16, 8'h03);
+        cap_drive[5] = 1'b1; cap_drive[6] = 1'b1;
+        #2000;
+        cap_drive[6] = 1'b0;          // START: SDA falls, SCL high
+        #1000;
+        cap_drive[5] = 1'b0;
+        #1000;
+        cap_drive[5] = 1'b1;
+        #1000;
+        cap_drive[6] = 1'b1;          // STOP: SDA rises, SCL high
+        #1000;
+        cap_pop_all(1);
+        cap_decode_i2c(cap_start_ok, cap_stop_ok);
+        check(cap_start_ok, "demo capture decodes I2C start");
+        check(cap_stop_ok, "demo capture decodes I2C stop");
+        pio_write(8'h16, 8'h00);
+
         $display("----");
         if (errors == 0) $display("ALL %0d V2 CHECKS PASSED", checks);
         else $display("V2 FAILURES: %0d of %0d checks", errors, checks);
@@ -664,7 +890,7 @@ module tb_v2;
     end
 
     initial begin
-        #300000000;
+        #600000000;
         $display("TIMEOUT: testbench watchdog fired");
         $finish;
     end
