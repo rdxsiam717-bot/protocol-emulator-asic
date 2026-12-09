@@ -186,20 +186,56 @@ implementations agree on all tested payloads.
 | Capture records starved behind core pushes and dropped | Latched-timestamp test under core traffic | Capture-priority arbitration; core PUSH stalls one cycle |
 | Stale capture timestamp base after re-enable produced negative deltas | Reset behaviour test | Counter-reset pulse in CAPTURE_CFG |
 | Formal harness shadow counters wrapped at 64 edges (false violations) | Counterexample inspection | Widen shadow counters; fix harness reset sequencing |
+| Capture sequence-number ordering wrapped under dense edges, breaking oldest-first emission | Formal counterexample at TS_W=2 (P5 reconstruction) | Emit by timestamp age key {epoch difference, timestamp}; sequence registers removed |
+| Stale generated USB hex files (truncated, delay fields dropped) hung the bench | Hierarchical PC trace against expected program flow | Regenerate hex from assembler; preflight checks hex freshness |
+| Reload-after-reset test hung because PIN_MODE resets to the fixed engines | Bench hang localisation after reset | Host rewrites PIN_MODE to PIO after reset or deselect |
 
 ## How AI tools were used
 
-AI assistants were used throughout this project, under human
-direction and review. Concretely: an AI assistant drafted and
-iterated the SystemVerilog RTL, testbenches, assembler, host tool
-and documentation in this repository; proposed the timestamped
-edge-capture feature and reviewed measured results (regression
-counts, formal outcomes, cell counts) at each stage; and helped
-diagnose failures from waveforms, logs and counterexamples. Every
-design decision, requirement and acceptance call was made by the
-human author. No result in this write-up was accepted from an AI
-claim: each number comes from a simulation, formal or synthesis
-run whose output was inspected, and failures and inconclusive
-proofs are reported as such. The repository history shows the
-sequence of changes and the checks that gated each push
-(`scripts/preflight.sh`).
+Two AI tools were used, under human direction and review.
+
+Muse (Meta's personal agent, running as the author's assistant
+"Faw") did the implementation work in this repository: it drafted
+and iterated the SystemVerilog RTL, the testbenches, the
+assembler, the host tool and the documentation; ran the
+simulations, formal checks, synthesis and GitHub pushes; and
+diagnosed failures from waveforms, logs and counterexamples.
+
+Claude (Anthropic) acted as reviewer and design critic through
+the author: it proposed the timestamped edge-capture feature and
+its constraints, set the acceptance criteria at each stage
+(measured numbers only, failures reported as plainly as passes,
+no timeout counted as a pass), and reviewed the measured results
+before each stage was pushed.
+
+Every design decision, requirement and acceptance call was made
+by the human author. No result in this write-up was accepted
+from an AI claim: each number comes from a simulation, formal or
+synthesis run whose output was inspected, and failures and
+inconclusive proofs are reported as such. The repository history
+shows the sequence of changes and the checks that gated each
+push (`scripts/preflight.sh`).
+
+
+## Verification claims and their bounds
+
+Every claim below states its bound. A bounded result is never
+called a proof.
+
+| Claim | Method | Bound / status |
+|---|---|---|
+| Host protocol, fixed SPI/I2C engines, GPIO | V1 bench | 42/42 checks PASS at 60 MHz (simulation) |
+| PIO cores, bank, capture, USB loopback, reload after reset, concurrent cores | V2 bench | 1,549 checks PASS at 60 MHz (simulation, run log 2026-12-09) |
+| PIO pin release, FIFO and wrap behaviour (8 assertions) | Formal (Yosys sat) | Bounded to depth 30, no counterexample |
+| Capture P1 arbitration | Formal (Yosys sat) | Bounded to depth 30, no counterexample |
+| Capture P3 overflow tracks drops | Formal (Yosys sat) | Bounded to depth 30, no counterexample |
+| Capture P4 emitted pin was pending | Formal (Yosys sat) | Bounded to depth 30, no counterexample |
+| Capture P2 accounting identity | Formal (Yosys sat) | INCONCLUSIVE: timeouts at depth 30 (TS_W=2, full and 2-pin reduced harness), k-induction seq 12 timeouts on both harnesses (900 s cap); no counterexample after the emit-order fix |
+| Capture P5 time reconstruction | Formal (Yosys sat) | INCONCLUSIVE: one counterexample against the pre-fix RTL (sequence-order wrap, fixed); timeouts after the fix; no counterexample against the fixed RTL |
+| Capture properties not vacuous | Cover checks (negated-assert reachability) | 5 covers reachable within depth 20 on the 2-pin reduced harness: gap record emitted, drop occurred, P5 check fires, two pins pending, three emits |
+| ABC PDR engine | ABC | Not available in this Yosys 0.33 ABC build (`&pdr` and `&iprove` are unknown commands); k-induction used instead, inconclusive |
+| USB CRC correctness | Published CRC-16/USB catalogue check value | Golden CRC reproduces 0xB4C8 for "123456789" and matches the catalogue function on 6 payloads |
+| USB packet format | Independent bit-level decoder | SYNC, stuffing, PID complement and CRC residue 0xB001 verified on 6 payloads (`tools/usb_decode_check.py`) |
+| USB symbol timing | Bench interval monitor at 60 MHz | Every symbol 40 clocks = 666.7 ns; no boundary tick |
+| GDS, precheck, gate-level sim | Tiny Tapeout flow on GitHub Actions | Stage A gds #36 and Stage B gds #39 Success (precheck 10/10, gl_test 2/2); Stage C and 60 MHz runs reported with their run IDs |
+| 60 MHz timing closure | Hardening timing report | Not claimed until a 16.667 ns run closes; worst-corner fmax and slack reported per run |

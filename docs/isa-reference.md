@@ -175,7 +175,7 @@ comparable with no offset correction on the host.
 `tools/host.py` provides `capture_configure`, `capture_disable`,
 `capture_status` and `capture_decode` for this feature.
 One limit applies: a pending edge must be emitted within 31 counter
-wraps of its detection, about 2 million cycles or 40 ms at 50 MHz,
+wraps of its detection, 2,031,616 cycles or 33.9 ms at 60 MHz,
 for its gap count to stay exact. The host drains the 12-record
 buffer in about 15 ms at 115200 baud, inside that limit.
 
