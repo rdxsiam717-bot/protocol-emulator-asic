@@ -28,6 +28,16 @@
 //                           bits[7:5] pc low bits)
 //   0x12 PC          read: selected SM program counter
 //   0x14 START_ADDR  write: program counter loaded on restart
+//   0x15 BANK        write: bit0 instruction-memory bank for selected SM
+//                    (64-word memory = two 32-word banks; jump targets and
+//                    wrap stay 5-bit within the selected bank)
+// Edge capture (capture_unit.sv): records are [31]=gap flag,
+// [30:28]=pin, [27]=direction (1=rising), [15:0]=delta cycles since
+// the previous event; gap records mark one full 16-bit counter wrap
+// (65,536 cycles). Timestamps latch at edge detection. External pins
+// pass a 2-flop synchronizer; core-driven pins pass a matching 2-cycle
+// delay, so every pin carries the same 2-cycle capture latency and
+// relative timing between pins is exact.
 
 module pio_block (
     input  logic        clk,
@@ -42,9 +52,9 @@ module pio_block (
     output logic [7:0]  pin_out,
     output logic [7:0]  pin_oe
 );
-    // Instruction memory.
-    logic [15:0] imem [0:31];
-    logic [4:0]  imem_ptr;
+    // Instruction memory: 64 words in two 32-word banks.
+    logic [15:0] imem [0:63];
+    logic [5:0]  imem_ptr;
     logic [7:0]  imem_lo;
 
     logic        sm_sel;
@@ -68,6 +78,7 @@ module pio_block (
     logic        sm_out_sr [0:1];
     logic        sm_in_sr [0:1];
     logic [5:0]  sm_pull_thresh [0:1];
+    logic        sm_bank [0:1];
 
     // FIFO staging registers for byte-wide host access.
     logic [31:0] tx_stage;
@@ -77,9 +88,9 @@ module pio_block (
 
     logic [4:0]  imem_addr0, imem_addr1;
     logic [15:0] imem_data0;
-    assign imem_data0 = imem[imem_addr0];
+    assign imem_data0 = imem[{sm_bank[0], imem_addr0}];
     logic [15:0] imem_data1;
-    assign imem_data1 = imem[imem_addr1];
+    assign imem_data1 = imem[{sm_bank[1], imem_addr1}];
 
     logic [7:0] sm_pin_out [0:1];
     logic [7:0] sm_pin_oe [0:1];
@@ -122,11 +133,13 @@ module pio_block (
         .pop(sm_tx_pop[1]), .pop_data(tx_pop_data[1]),
         .empty(tx_empty[1]), .full(tx_full[1]), .count(tx_count[1]));
     fifo_sync rx_fifo0 (.clk(clk), .rst_n(rst_n), .flush(fifo_flush[0]),
-        .push(sm_rx_push[0]), .push_data(sm_rx_data[0]),
+        .push(sm_rx_push[0]),
+        .push_data(sm_rx_data[0]),
         .pop(host_rx_pop && !sm_sel), .pop_data(rx_pop_data[0]),
         .empty(rx_empty[0]), .full(rx_full[0]), .count(rx_count[0]));
     fifo_sync rx_fifo1 (.clk(clk), .rst_n(rst_n), .flush(fifo_flush[1]),
-        .push(sm_rx_push[1]), .push_data(sm_rx_data[1]),
+        .push(sm_rx_push[1]),
+        .push_data(sm_rx_data[1]),
         .pop(host_rx_pop && sm_sel), .pop_data(rx_pop_data[1]),
         .empty(rx_empty[1]), .full(rx_full[1]), .count(rx_count[1]));
 
@@ -177,7 +190,7 @@ module pio_block (
     integer i;
     always_ff @(posedge clk) begin
         if (!rst_n) begin
-            imem_ptr <= 5'd0;
+            imem_ptr <= 6'd0;
             imem_lo <= 8'd0;
             sm_sel <= 1'b0;
             irq_flags <= 4'b0;
@@ -202,6 +215,7 @@ module pio_block (
                 sm_out_sr[i] <= 1'b1;
                 sm_in_sr[i] <= 1'b0;
                 sm_pull_thresh[i] <= 6'd32;
+                sm_bank[i] <= 1'b0;
                 fifo_flush[i] <= 1'b0;
             end
         end else begin
@@ -220,11 +234,11 @@ module pio_block (
 
             if (h_write) begin
                 case (h_addr)
-                    5'h00: imem_ptr <= h_wdata[4:0];
+                    5'h00: imem_ptr <= h_wdata[5:0];
                     5'h01: imem_lo <= h_wdata;
                     5'h02: begin
                         imem[imem_ptr] <= {h_wdata, imem_lo};
-                        imem_ptr <= imem_ptr + 5'd1;
+                        imem_ptr <= imem_ptr + 6'd1;
                     end
                     5'h03: sm_sel <= h_wdata[0];
                     5'h04: begin
@@ -277,6 +291,7 @@ module pio_block (
                     end
                     5'h10: irq_flags <= irq_flags & ~h_wdata[3:0];
                     5'h14: sm_start_addr[sm_sel] <= h_wdata[4:0];
+                    5'h15: sm_bank[sm_sel] <= h_wdata[0];
                     default: begin end
                 endcase
             end
