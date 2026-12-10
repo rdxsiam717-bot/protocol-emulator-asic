@@ -3,7 +3,7 @@
 # Results are labelled exactly: "proved" only for unbounded PDR proofs,
 # otherwise "bounded to depth N" or "inconclusive".
 #
-# Usage: formal/scripts/run_formal.sh [bmc|pdr|covers|all]
+# Usage: bash formal/scripts/run_formal.sh [bmc|pdr|covers|all]
 set -u
 cd "$(dirname "$0")/../.."
 mkdir -p formal/logs /tmp/formal-work

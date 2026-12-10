@@ -114,8 +114,8 @@ Frames are `[CMD][LEN][payload]` from host to chip. Replies are
 | 0x08 | PIO_WRITE | addr, data | none |
 | 0x09 | PIO_READ | addr | data |
 | 0x0A | LOAD_IMEM | addr, up to seven 16-bit words (lo, hi pairs) | none |
-| 0x0B | FIFO_PUSH32 | sm, four bytes little-endian | none |
-| 0x0C | FIFO_POP32 | sm | four bytes little-endian |
+| 0x0B | FIFO_PUSH32 | four bytes little-endian (state machine chosen by PIO_WRITE to SM_SELECT 0x03 first) | none |
+| 0x0C | FIFO_POP32 | none, length 0 (state machine chosen by SM_SELECT first) | four bytes little-endian |
 
 Top-level registers: 0x00 SPI_DIV (29, SCK 1 MHz), 0x01 SPI_CFG
 (bit1 CPHA, bit0 CPOL), 0x02 I2C_DIV (149, SCL 100 kHz),
@@ -171,7 +171,7 @@ measured or bench-checked rates at the 60 MHz clock.
 | usb_ls_tx | USB low-speed transmit | 19 | 1.5 Mbit/s, 40 clocks per symbol |
 | usb_ls_rx | USB low-speed receive | 4 | 1.5 Mbit/s; ACK handshake checked |
 | ws2812 | WS2812 LED data | 12 | 800 kHz bit rate |
-| swd_read | SWD read | 27 | 500 ns SWCLK period |
+| swd_read | SWD read | 27 | SWCLK period 3 us derived from the program (6 state-machine cycles per bit x 500 ns at clkdiv 30), unmeasured |
 | onewire | 1-Wire reset, write, read | 32 | 1 us cycle; slot timings checked |
 | square_wave | Pin toggle demo | 3 | functional check in V2 |
 | capture_stress | Capture exerciser | 3 | functional check in V2 |
@@ -182,6 +182,43 @@ machine has its own bank bit, so the two machines can run programs
 from different banks at the same time (cross-bank concurrency is
 checked in the V2 bench).
 
+## Flexibility: protocols added as programs
+
+The state machines were designed before most of these programs
+existed. Each protocol below was added after the design by writing
+a program, with no RTL change:
+
+| Program | Protocol | Words | How it is checked |
+| --- | --- | --- | --- |
+| ws2812 | WS2812 LED data, 800 kHz | 12 | pulse widths decoded in V2 and in the demo |
+| onewire | 1-Wire reset, write, read | 32 | slot timings checked in V2 and in the demo |
+| swd_read | SWD read | 27 | header, ACK, data and parity checked in V2 |
+| ps2_rx | PS/2 receive | 7 | functional check in V2 |
+| jtag_shift | JTAG shift | 10 | functional check in V2 |
+| usb_ls_tx / usb_ls_rx | USB low-speed 1.5 Mbit/s | 19 / 4 | symbol stream and ACK handshake checked in V2 |
+
+The timestamped edge-capture unit is the feature with no direct
+equivalent in the inspiration design: it records pin edges with
+cycle timestamps into the receive FIFO while a program runs, so a
+host can reconstruct an unknown waveform after the fact. The
+RP2040 datasheet describes its PIO state machines as 32-entry
+shared instruction memory with per-machine clock dividers and
+shift registers (RP2040 datasheet, PIO chapter); this design uses
+64 words in two 32-word banks instead, and adds the capture unit.
+Any finer comparison against RP2040 PIO timing is unverified here.
+
+## Demo
+
+`demo/` holds a cocotb demo that drives four programs on the RTL
+and plots the pin waveforms: UART transmit, SPI master, WS2812
+and 1-Wire (TESTS=4 PASS=4, simulation 55,829,750.05 ns). The
+rendered waveforms are `demo/waveform_uart.png`,
+`demo/waveform_spi.png`, `demo/waveform_ws2812.png` and
+`demo/waveform_onewire.png`. Reproduce with
+`bash -c "cd demo && python3 run_demo.py"` (needs iverilog and
+cocotb 1.9.2). The demo is simulation only; nothing was run on
+hardware.
+
 ## Status
 
 - Final RTL: queue capture design, hash above. RTL freeze 14 Dec 2026.
@@ -189,8 +226,9 @@ checked in the V2 bench).
   slow-corner setup slack +2.4682 ns, 0 setup and 0 hold violators,
   worst-corner fmax 73.7580 MHz, precheck 10/10. Cell count
   definition and reconciliation: `docs/verification.md`.
-- Verification: V1 73/73, V2 2230/2230, cocotb 2/2, formal proofs
-  and bounds in `docs/verification.md`.
+- Verification: V1 73/73, V2 2230/2230, cocotb 3/3 (gate-level
+  TESTS=3 PASS=3 in gds #92), formal proofs and bounds in
+  `docs/verification.md`.
 - Competition requirement checklist: `docs/competition-compliance.md`.
 
 Licence: Apache 2.0 (see `LICENSE`).

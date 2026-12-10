@@ -5,51 +5,70 @@ submission.
 
 ## Approach
 
-Verification runs at three levels, and every level is reproducible from
-the public repository.
+Verification runs at four levels, and every level is reproducible
+from the public repository with `bash scripts/run_benches.sh`.
 
 1. **Self-checking SystemVerilog testbenches** (`tb/`). The version 1
-   bench drives the UART host protocol against SPI and I2C slave models
-   and checks 31 behaviours: PING, register access, SPI transfers in
-   both directions, I2C write, read and no-acknowledge handling, GPIO
-   and bad-command handling. The version 2 bench loads assembler output
-   through the real LOAD_IMEM command path and runs the example
-   programs end to end: square-wave period measurement, UART transmit
-   and receive programs, a two-state-machine SPI transfer with IRQ
-   chip-select synchronisation, an open-drain I2C write against a slave
-   model, and a JTAG shift with captured TDO.
-2. **cocotb regression in CI** (`test/`). Every push runs the cocotb
-   suite on GitHub Actions: host-protocol checks plus a PIO square-wave
-   test that loads a program and observes the pin toggling. The docs
-   workflow validates info.yaml and the datasheet, and the GDS workflow
-   hardens the design and runs precheck.
-3. **Planned formal checks** on the state-machine core with SymbiYosys:
-   program counter stays in bounds, FIFOs never overflow or underflow
-   under stall, and a stalled instruction never advances the PC. These
-   land before submission and their results join this document.
+   bench (`tb/tb_protocol_emulator.sv`, 73 checks) drives the UART
+   host protocol against SPI and I2C slave models: PING, register
+   access, SPI transfers in all four modes, I2C write, read,
+   no-acknowledge and 400 kHz handling, GPIO, baud-divider switching
+   and bad-command handling. The version 2 bench (`tb/tb_v2.sv`,
+   2230 checks) loads assembler output through the real LOAD_IMEM
+   command path and runs the example programs end to end: UART, SPI
+   (master, slave, 16-bit), I2C, JTAG, PS/2, USB low-speed with ACK
+   handshake, WS2812, SWD, 1-Wire, cross-bank concurrency, and the
+   capture spec-conformance section.
+2. **cocotb regression in CI** (`test/`). Three tests: host-protocol
+   checks, a PIO square-wave test, and a protocol test that runs UART
+   transmit and SPI master programs and decodes the pins. The same
+   suite runs at gate level on the hardened netlist (gds #92:
+   TESTS=3 PASS=3).
+3. **Random constrained verification** (`tools/rand_verify/`): a
+   cycle-accurate reference model against the RTL over 50 seeds,
+   8,470,088 instructions, 0 mismatches. Its limits are stated in
+   the random-verification section below.
+4. **Formal checks** on the capture unit and the state-machine core:
+   capture properties P1, P3 and P4 proved on the reduced model
+   (TS_W=2 and TS_W=3), BMC bounded to depth 14 on the full harness,
+   P2 and P5 inconclusive. Labels are exact in the claims table.
 
-## Results so far
+## Results
 
-- Version 1 bench: 31 of 31 checks pass (Icarus Verilog, SystemVerilog
-  mode). One real bug was found and fixed by this bench during
-  development: the I2C master sampled SDA for the ACK decision after
-  the slave had released the ACK bit. The fix branches on the
-  registered ACK result.
-- Version 2 bench: results recorded here once the run completes.
-- CI: test and docs workflows green on the version 1 commit. GDS
-  result recorded here once the run completes.
+- Version 1 bench: ALL 73 CHECKS PASSED.
+- Version 2 bench: ALL 2230 V2 CHECKS PASSED. Measured UART baud:
+  9609 at the 9600 setting (+0.09 percent) and 461467 at the 460800
+  setting (+0.14 percent).
+- cocotb: TESTS=3 PASS=3 on RTL and at gate level (gds #92,
+  simulation 32,040,634.99 ns).
+- Hardening: gds #84 is the final candidate (gds success, precheck
+  10/10, gl_test green in one run); gds #92 and #93 repeat the same
+  timing (+2.4682 ns slow-corner setup slack at CLOCK_PERIOD
+  16.667 ns, 0 violators, worst-corner fmax 73.7580 MHz).
 
 ## AI tool use
 
-This entry was developed with Muse (Meta's personal AI agent, model
-Muse Spark) acting as a pair engineer under the entrant's direction.
-Muse drafted RTL, testbenches, the assembler, the host tool and
-documentation, ran simulations, and fixed failures from test output.
-The entrant set the architecture direction, chose SystemVerilog,
-reviewed the design decisions, and owns the submission. Every claim in
-this write-up comes from a simulation or CI run recorded in the
-repository history, and the entrant can reproduce each one with the
-commands in the README.
+Two AI tools were used, in different roles.
+
+- **Muse** (Meta's personal AI agent, model Muse Spark) wrote the
+  RTL, the assembler, the testbenches, the host tools and this
+  documentation, ran the simulations and hardening flows, and
+  reported the measured numbers quoted here.
+- **Claude** (Anthropic's assistant, used by the author as a chat
+  assistant) proposed an initial architecture sketch and the
+  timestamped edge-capture idea, reviewed Muse's reports, flagged
+  risks, and wrote prompts for Muse. Claude did not write or run
+  RTL, tests or flow runs. Its suggestions were checked against
+  measurements before adoption: the capture design it proposed was
+  replaced once timing measurements showed a better structure, and
+  a prefetch change was reverted when its hardening run measured
+  worse.
+
+[Author to complete: the author's own role in this entry.]
+
+Every claim in this write-up comes from a simulation or CI run
+recorded in the repository history, and each one can be reproduced
+with the commands in the README.
 
 ## Bugs the benches caught and the permanent fixes
 
@@ -88,8 +107,11 @@ boundary-tick section below).
 - I2C clock stretching is not supported by the fixed engine. The
   programmable engine can wait on SCL through WAIT PIN, and an example
   extension is future work.
-- The design targets the 60 MHz demo-board clock. A 50 MHz clock
-  also works with divider values 434 (UART), 24 (SPI) and 124 (I2C).
+- The design targets the 60 MHz demo-board clock. A 50 MHz clock would need divider values 434 (UART), 24 (SPI)
+  and 124 (I2C) by arithmetic; no 50 MHz run of the final RTL was
+  measured, and the USB programs' 40-clock symbols do not divide
+  evenly at 50 MHz. This retarget is unmeasured (see What was NOT
+  verified).
 
 ## Instruction-memory banks
 
@@ -121,8 +143,9 @@ apart; both records survive the core traffic and the reconstructed
 delta reads 700,000 cycles within 3, proving the timestamp is taken
 at detection and not at emit.
 
-`formal/formal_capture.sv` proves capture properties with Yosys SAT
-at depth 30 on a 4-bit-counter instance: capture never pushes into
+`formal/formal_capture.sv` checks capture properties with Yosys SAT
+bounded to depth 30 on a reduced-counter instance (a bounded
+result, not a proof): capture never pushes into
 a full FIFO, the overflow flag tracks counted drops, and every
 emitted record's pin was pending. The accounting identity (edges
 equal emitted plus dropped plus pending) and the reconstruction
@@ -228,21 +251,21 @@ called a proof.
 
 | Claim | Method | Bound / status |
 |---|---|---|
-| Host protocol, fixed SPI/I2C engines, GPIO | V1 bench | 42/42 checks PASS at 60 MHz (simulation) |
+| Host protocol, fixed SPI/I2C engines, GPIO | V1 bench | 73/73 checks PASS at 60 MHz (simulation) |
 | PIO cores, bank, capture, USB loopback, reload after reset, concurrent cores | V2 bench | ALL 2230 V2 CHECKS PASSED at 60 MHz on the final queue capture RTL (simulation, preflight gate 2026-12-10; the bench now includes the capture spec-conformance section: four-pin same-cycle edge set with one record per pin, true delta on the first record and zero on the rest, plus a full-queue stress case with exact accounting, 64 accepted + 176 dropped = 240 pin-events). Measured baud: 9600 measured 9609 (bit 104062 ns, +0.09%), 460800 measured 461467 (bit 2167 ns, +0.14%). Demo programs rerun on the final RTL in this bench: UART, SPI modes 0-3, I2C read and write at 100 and 400 kHz, PS/2, JTAG, USB, WS2812, SWD, 1-Wire |
 | PIO pin release, FIFO and wrap behaviour (8 assertions) | Formal (Yosys sat) | Bounded to depth 30, no counterexample |
-| Capture P1 arbitration | Formal (ABC PDR, AIGER from reduced harness) | Proved on the reduced model (TS_W=2, 2 pins), bounded to depth 30 on the full harness |
-| Capture P3 overflow tracks drops | Formal (ABC PDR) | Proved on the reduced model (TS_W=2, 2 pins), bounded to depth 30 on the full harness |
-| Capture P4 emitted pin was pending | Formal (ABC PDR) | Proved on the reduced model (TS_W=2, 2 pins), bounded to depth 30 on the full harness |
-| Capture P2 accounting identity | Formal (ABC BMC/PDR on AIGER, fixed techmap) | INCONCLUSIVE, bounded to depth 30: BMC depth 30 clean (11.05 s), PDR 900 s no verdict. A PDR counterexample on the earlier AIGER model was traced to a bug in my SDFFE techmap (enable applied before synchronous reset, so reset was blocked while enable was low); replaying that trace on the RTL holds the identity every cycle. Techmap fixed (reset priority over enable) and all AIGER results re-run |
-| Capture P5 time reconstruction | Formal (Yosys sat, ABC BMC) | INCONCLUSIVE: one counterexample against the pre-fix RTL (sequence-order wrap, fixed). A later mismatch traced to harness modelling, not RTL: the DUT fresh-enable cycle latches no edges by design, while the harness counted that cycle's edge; harness counting gate corrected to the cycle after reset release with the reason documented. Re-verification on the corrected harness in progress; no counterexample against the fixed RTL with the corrected harness so far |
+| Capture P1 arbitration | Formal (ABC PDR, AIGER from reduced harness) | Proved on the reduced model (TS_W=2 and TS_W=3, 2 pins), bounded to depth 14 by BMC on the full harness |
+| Capture P3 overflow tracks drops | Formal (ABC PDR) | Proved on the reduced model (TS_W=2 and TS_W=3, 2 pins), bounded to depth 14 by BMC on the full harness |
+| Capture P4 emitted pin was pending | Formal (ABC PDR) | Proved on the reduced model (TS_W=2 and TS_W=3, 2 pins), bounded to depth 14 by BMC on the full harness |
+| Capture P2 accounting identity | Formal (ABC BMC/PDR on AIGER, fixed techmap) | INCONCLUSIVE: PDR reached frame 11 at 260.13 s with a 900 s timeout and no counterexample; bounded to depth 14 by BMC (frame 14 at 402.41 s, 600 s timeout, no counterexample). A PDR counterexample on the earlier AIGER model was traced to a bug in my SDFFE techmap (enable applied before synchronous reset, so reset was blocked while enable was low); replaying that trace on the RTL holds the identity every cycle. Techmap fixed (reset priority over enable) and all AIGER results re-run |
+| Capture P5 time reconstruction | Formal (Yosys sat, ABC BMC) | INCONCLUSIVE: one counterexample against the pre-fix RTL (sequence-order wrap, fixed). A later mismatch traced to harness modelling, not RTL: the DUT fresh-enable cycle latches no edges by design, while the harness counted that cycle's edge; harness counting gate corrected to the cycle after reset release with the reason documented. Re-verification on the corrected harness: PDR reached frame 13 at 411.95 s with a 900 s timeout and no counterexample; bounded to depth 14 by BMC. No counterexample against the fixed RTL with the corrected harness |
 | Capture properties not vacuous | Cover checks (negated-assert reachability, fixed techmap) | 5 covers reachable within depth 20 on the 2-pin reduced harness, re-run 2026-12-10 on the queue model: gap record emitted (frame 8), drop occurred (frame 13), P5 check fires (frame 6), two pins pending (frame 5), three emits (frame 8) |
 | ABC PDR engine | ABC classic `pdr` on Yosys AIGER | `&pdr`/`&iprove` absent in this ABC build, but classic `pdr` exists. AIGER export needed gate-level SDFF/SDFFE techmaps and `setundef -zero`; constraints folded with `fold` (unfolded PDR reports a frame-0 assertion artifact). Initial state is the post-reset state: every latch zero-initialises, all design registers reset to zero, and the harness holds reset asserted for its first two cycles. `setundef -zero` replaces x/z constants with 0; measured replacement count is 0 bits (0 $undef cells, 0 x/z literals in the pre-setundef design), so it is a no-op safeguard in this flow. K-induction with helper invariants timed out at 900 s. P1/P3/P4 re-proved on the fixed techmap for the age-key RTL: invariant 37 clauses, 46 of 124 flops (TS_W=2); TS_W=3: 43 clauses, 52 of 134 flops. Queue capture RTL re-proved 2026-12-09: invariant 3,734 clauses, 248 of 275 flops (TS_W=2, 431.74 s); TS_W=3: 3,433 clauses, 250 of 285 flops (238.34 s); covers 5/5 reachable (frames 8/13/6/5/8); BMC on the queue model bounded to depth 14 (ABC bmc3 -F 30 -v reached frame 14 at 402.41 s, frame 15 unsolved at the 600 s timeout, no counterexample in frames 0..14; earlier bmc3 and Yosys sat attempts timed out at 1200 s); P2 PDR retry on the reduced p2only variant inconclusive (900 s timeout, last completed frame 11 at 260.13 s, no counterexample); P5 PDR retry on the reduced p5only variant inconclusive (900 s timeout, last completed frame 13 at 411.95 s, no counterexample); covers re-run 2026-12-10, 5/5 reachable (frames 8/13/6/5/8). Full log: formal/logs/formal_queue_2026-12-10.md |
 | USB CRC correctness | Published CRC-16/USB catalogue check value | Golden CRC reproduces 0xB4C8 for "123456789" and matches the catalogue function on 6 payloads |
 | USB packet format | Independent bit-level decoder | SYNC, stuffing, PID complement and CRC residue 0xB001 verified on 6 payloads (`tools/usb_decode_check.py`) |
 | USB symbol timing | Bench interval monitor at 60 MHz | Every symbol 40 clocks = 666.7 ns; no boundary tick |
-| GDS, precheck, gate-level sim | Tiny Tapeout flow on GitHub Actions | Stage A gds #36 and Stage B gds #39 Success (precheck 10/10, gl_test 2/2). Stage C pre-fix gds #50: gds job Success 2h 07m 43s, precheck 10/10 passed, gl_test failed on a stale sg13g2 path in our test Makefile (runner provides the sg13cmos5l tree); overall run Failure from gl_test alone. All hardening runs (#36/#39/#50/#53) used PDK ihp-sg13cmos5l, library sg13cmos5l_stdcell, LibreLane 3.1.0rc1, so cell and timing numbers are comparable across runs. The flow fails the gds job on setup violations at any corner in TIMING_VIOLATION_CORNERS (all corners here), as gds #62 showed; it also fails on DRC, LVS, XOR, PDN, linter and synthesis-check errors. The applied CLOCK_PERIOD comes from src/config.json (20 ns in every run so far); info.yaml clock_hz does not override it in this flow, so no 60 MHz hardening run has happened yet. CLOCK_PERIOD 16.667 was set in commit b8ed030 (2026-12-09) and gds #66 is the 16.667 baseline run on the age-key RTL. gds #62 (fixed capture RTL, pad exclusion, 20 ns): setup worst slack −5.7793 ns slow corner (596 endpoints, TNS −124.75), hold +0.1039/+0.6113/+0.2868 ns fast/slow/typ; worst paths are the capture age-key selection (119 logic cells, arrival 26.3828 ns), then instruction fetch (+0.2531 ns). gds #66 (age-key RTL, applied CLOCK_PERIOD 16.667 ns from the resolved config): Failure at Checker.SetupViolations; slow setup WS −9.4518 ns, TNS −4533.3396 ns, 783 violating endpoints, worst-corner fmax 38.2865 MHz, typ setup WS +0.0500 ns; hold closes at every corner; IOPad instances 0 of 33,604. gds #74 (queue capture, 16.667 ns): gds job Success (1h 51m), precheck passed 10/10, setup closes at every corner (slow WS +2.4682 ns, TNS 0.0, 0 violating endpoints, worst-corner fmax 73.7580 MHz; typ +6.4118 ns; fast +8.8445 ns), hold closes at every corner, IOPad instances 0 of 32,820, tt_submission present. Its gl_test failed at elaboration (6,486 errors, missing ihp_dff_r/ihp_mux2/ihp_mux4 UDP primitives); sg13cmos5l_udp.v is now in the test Makefile compile list. gds #67 (same queue RTL): gds job Success 2h 18m 26s, precheck passed 10/10 in 1h 9m 44s, timing identical to #74 (slow WS +2.4682 ns, 0 violators), gl_test failed the same way; run Failure from gl_test alone. gds #76 (queue + prefetch register, applied CLOCK_PERIOD 16.667 ns): Failure at Checker.HoldViolations after 1h 46m 35s; setup closes at every corner (slow WS +0.1499 ns, TNS 0.0, 0 violators; typ +5.0895; fast +7.9668) but fast-corner hold WS is −0.0034 ns with 1 violating endpoint (sm0.enable to sm0.div_cnt[10]); no tt_submission, precheck and gl_test skipped. Final-RTL decision, 10 Dec 2026: prefetch is not measurably better overall than the queue RTL of #74 (slow setup margin +0.1499 ns against +2.4682 ns, fast hold −0.0034 ns against +0.1000 ns, worst-corner fmax 65.3441 MHz against 73.7580 MHz, stdcell instances 38,401 against 38,041, utilisation 0.470083 against 0.467616, routed wirelength 2,307,886 um against 2,173,475 um; only worst reg-to-reg slack improved, +4.9172 ns against +3.1091 ns, because the limiter moved to the pin-input fetch-address path uio_in[4] to sm1.instr[1]). The queue commit c36a6bf is final and the prefetch register is reverted; RTL hash 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7. RTL freeze 14 Dec 2026. Per-commit RTL hashes recomputed from git (SHA-256 of src/*.sv concatenated in filename order at each commit): 3f7f2f7 7db87f5bcab4ffefdcdb3d5f4917222b9e29fc135e88c05cc615da4691533d27; 9410853, a2101fb, 5bd6a9e, dc4f224, 240913c and b8ed030 all 6d56790c5f60c20fc4eeeba2bb8262ec026fc118b32c58ed96796173df43d085 (config, test and docs commits, RTL unchanged); c36a6bf 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 (queue, final); a1687e2 eb7c1c32b46705b25b83afde55c8abad023ba2b9d1768228f8d7412b1d0e3448 (prefetch, reverted). |
-| 60 MHz timing closure | Hardening timing report | Not claimed until a 16.667 ns run closes; worst-corner fmax and slack reported per run |
+| GDS, precheck, gate-level sim | Tiny Tapeout flow on GitHub Actions | Stage A gds #36 and Stage B gds #39 Success (precheck 10/10, gl_test 2/2). Stage C pre-fix gds #50: gds job Success 2h 07m 43s, precheck 10/10 passed, gl_test failed on a stale sg13g2 path in our test Makefile (runner provides the sg13cmos5l tree); overall run Failure from gl_test alone. All hardening runs (#36/#39/#50/#53) used PDK ihp-sg13cmos5l, library sg13cmos5l_stdcell, LibreLane 3.1.0rc1, so cell and timing numbers are comparable across runs. The flow fails the gds job on setup violations at any corner in TIMING_VIOLATION_CORNERS (all corners here), as gds #62 showed; it also fails on DRC, LVS, XOR, PDN, linter and synthesis-check errors. The applied CLOCK_PERIOD comes from src/config.json; info.yaml clock_hz does not override it in this flow. Runs before b8ed030 used 20 ns; CLOCK_PERIOD 16.667 was set in commit b8ed030 (2026-12-09) and gds #66 is the 16.667 baseline run on the age-key RTL. gds #62 (fixed capture RTL, pad exclusion, 20 ns): setup worst slack −5.7793 ns slow corner (596 endpoints, TNS −2205.46 ns), hold +0.1039/+0.6113/+0.2868 ns fast/slow/typ; worst paths are the capture age-key selection (119 logic cells, arrival 26.3828 ns), then instruction fetch (+0.2531 ns). gds #66 (age-key RTL, applied CLOCK_PERIOD 16.667 ns from the resolved config): Failure at Checker.SetupViolations; slow setup WS −9.4518 ns, TNS −4533.3396 ns, 783 violating endpoints, worst-corner fmax 38.2865 MHz, typ setup WS +0.0500 ns; hold closes at every corner; IOPad instances 0 of 33,604. gds #74 (queue capture, 16.667 ns): gds job Success (1h 51m), precheck passed 10/10, setup closes at every corner (slow WS +2.4682 ns, TNS 0.0, 0 violating endpoints, worst-corner fmax 73.7580 MHz; typ +6.4118 ns; fast +8.8445 ns), hold closes at every corner, IOPad instances 0 of 32,820, tt_submission present. Its gl_test failed at elaboration (6,486 errors, missing ihp_dff_r/ihp_mux2/ihp_mux4 UDP primitives); sg13cmos5l_udp.v is now in the test Makefile compile list. gds #67 (same queue RTL): gds job Success 2h 18m 26s, precheck passed 10/10 in 1h 9m 44s, timing identical to #74 (slow WS +2.4682 ns, 0 violators), gl_test failed the same way; run Failure from gl_test alone. gds #76 (queue + prefetch register, applied CLOCK_PERIOD 16.667 ns): Failure at Checker.HoldViolations after 1h 46m 35s; setup closes at every corner (slow WS +0.1499 ns, TNS 0.0, 0 violators; typ +5.0895; fast +7.9668) but fast-corner hold WS is −0.0034 ns with 1 violating endpoint (sm0.enable to sm0.div_cnt[10]); no tt_submission, precheck and gl_test skipped. Final-RTL decision, 10 Dec 2026: prefetch is not measurably better overall than the queue RTL of #74 (slow setup margin +0.1499 ns against +2.4682 ns, fast hold −0.0034 ns against +0.1000 ns, worst-corner fmax 65.3441 MHz against 73.7580 MHz, stdcell instances 38,401 against 38,041, utilisation 0.470083 against 0.467616, routed wirelength 2,307,886 um against 2,173,475 um; only worst reg-to-reg slack improved, +4.9172 ns against +3.1091 ns, because the limiter moved to the pin-input fetch-address path uio_in[4] to sm1.instr[1]). The queue commit c36a6bf is final and the prefetch register is reverted; RTL hash 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7. RTL freeze 14 Dec 2026. Per-commit RTL hashes recomputed from git (SHA-256 of src/*.sv concatenated in filename order at each commit): 3f7f2f7 7db87f5bcab4ffefdcdb3d5f4917222b9e29fc135e88c05cc615da4691533d27; 9410853, a2101fb, 5bd6a9e, dc4f224, 240913c and b8ed030 all 6d56790c5f60c20fc4eeeba2bb8262ec026fc118b32c58ed96796173df43d085 (config, test and docs commits, RTL unchanged); c36a6bf 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 (queue, final); a1687e2 eb7c1c32b46705b25b83afde55c8abad023ba2b9d1768228f8d7412b1d0e3448 (prefetch, reverted). |
+| 60 MHz timing closure | Hardening timing report | Closed: gds #74/#84 slow-corner setup slack +2.4682 ns at CLOCK_PERIOD 16.667 ns, 0 violators, worst-corner fmax 73.7580 MHz |
 | Instruction fetch timing | A prefetch-register variant was built (16-bit instruction register per core, next fetch address computed during execution, one fetch per core per cycle, no bubble, instruction timing semantics unchanged) and verified in simulation (V1 73 checks, V2 2,028 checks, PIO formal clean to depth 30). Its hardening run gds #76 failed hold by 0.0034 ns at the fast corner and cut the slow-corner setup margin to +0.1499 ns, because the limiter moved to the pin-sampled fetch-address path into the prefetch register. Decision 10 Dec 2026: prefetch reverted, queue commit c36a6bf final. The final RTL fetches combinationally from the pc register through the 64-word instruction-memory mux; its worst reg-to-reg path in gds #74 is imem[11][0] to sm1.isr[26] at +3.1091 ns. RTL hash 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7. | 16.667 ns closure with at least 1 ns margin met by the queue RTL in gds #74 (+2.4682 ns slow-corner margin), ahead of the 20 December 2026 checkpoint. |
 
 
@@ -251,12 +274,13 @@ called a proof.
 One definition is used everywhere in these documents: **cells =
 standard-cell instances excluding fill cells**
 (`design__instance__count__stdcell` in the LibreLane
-`metrics.csv`). Tap cells are included in that count; the
+`metrics.csv`). The tap-cell count is 0 (see the reconciliation
+below); the
 metrics file does not report them separately.
 
 Reconciliation for the two hardened stages (metrics.csv):
 
-| Run | Total instances | Fill cells | Cells (stdcell, excl. fill) | Cells excl. fill and tap (flow report) |
+| Run | Total instances | Fill cells | Cells (stdcell, excl. fill) | Run-page figure (also excl. tie and antenna) |
 |---|---|---|---|---|
 | gds #36 Stage A | 102,284 | 80,031 | 22,253 | 20,362 |
 | gds #39 Stage B | 103,146 | 76,972 | 26,174 | 23,650 |
@@ -535,16 +559,16 @@ disagree is a finding against one of them.
 
 Protocols written with only the assembler (`tools/pioasm.py`),
 no RTL change. RTL hash is the SHA-256 of `src/*.sv`
-concatenated in filename order. These demos are rerun on the
-final RTL after the timing fix; the hash is updated then.
+concatenated in filename order. These demos were rerun on the
+final RTL (hash 0ddb6e5f) in the V2 bench.
 
 | Protocol | Program | Words | Tested rate | RTL hash |
 |---|---|---|---|---|
 | WS2812 LED | ws2812.pio | 12 | 800 kHz bits, GRB 0xA5C33C decoded from pulse widths | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
-| SWD read | swd_read.pio | 27 | 1 MHz SWCLK (clkdiv 30), header 0xA5, ACK 001, data 0x12345678, parity | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
+| SWD read | swd_read.pio | 27 | SWCLK period 3 us derived (6 state-machine cycles per bit x 500 ns at clkdiv 30), unmeasured; header 0xA5, ACK 001, data 0x12345678, parity | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
 | 1-Wire | onewire.pio | 32 | 1 us slots (clkdiv 60), reset over 400 us, presence, write 0xCC, read slot | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
 | USB low-speed | usb_ls_tx/rx.pio | 19 + 4 | 1.5 Mbps, 666.7 ns symbols, ACK handshake | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
-| PS/2 receive | ps2_rx.pio | 7 | frame 0x5A with parity | 6d56790c5f60c20fc4eeeba2bb8262ec026fc118b085 |
+| PS/2 receive | ps2_rx.pio | 7 | frame 0x5A with parity | 0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7 |
 
 ## Limits
 
@@ -626,3 +650,9 @@ final RTL after the timing fix; the hash is updated then.
   needing pins beyond the eight uio lines.
 - **Power and area signoff** beyond the flow's utilisation
   and cell counts was not measured.
+- **50 MHz retarget.** The divider values for a 50 MHz clock
+  (434 UART, 24 SPI, 124 I2C) are arithmetic only; no 50 MHz
+  simulation or hardening run of the final RTL was measured.
+- **SWD clock period.** The 3 us SWCLK period is derived from
+  the program (6 state-machine cycles per bit at clkdiv 30);
+  the bench checks header, ACK, data and parity, not the period.

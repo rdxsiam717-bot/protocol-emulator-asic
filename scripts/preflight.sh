@@ -2,7 +2,7 @@
 # Pre-push gate: every check GitHub will run, run locally first.
 # Push only when this script exits 0.
 #
-# Usage: scripts/preflight.sh [staging-dir]
+# Usage: bash scripts/preflight.sh [staging-dir]
 # With a staging dir, the gate runs inside that exact snapshot, so the
 # files checked are byte-identical to the files uploaded. Without one
 # it runs in the working tree. The cocotb stage runs the same test CI

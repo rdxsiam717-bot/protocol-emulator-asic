@@ -48,7 +48,7 @@ unless a flow error forces a fix.
 - [x] Architecture and instruction set documentation:
   docs/isa-reference.md (instruction set, host protocol, register
   map, capture queue semantics including depth 8 edge-cycles,
-  prefetch behaviour) and docs/design-plan.md.
+  the prefetch build-and-revert record) and docs/design-plan.md.
 - [x] Assembler and toolchain: tools/pioasm.py, tools/host.py
   (including reload-after-reset for the deselection case),
   tools/usb_golden.py and tools/usb_decode_check.py.
@@ -67,8 +67,9 @@ unless a flow error forces a fix.
   sends no confirmation email).
 - [ ] Final submission form sent with the repository link. Jane
   Street publishes the form closer to the deadline.
-- [ ] Gate-level simulation green on the final netlist (bounded CI
-  cocotb test, 2 tests; runtime stated from the run log).
+- [x] Gate-level simulation green on the final netlist: gds #92
+  gl_test TESTS=3 PASS=3 (simulation 32,040,634.99 ns, real
+  2,895.47 s); gds #84 TESTS=2 PASS=2 in the candidate run.
 
 ## Judging criteria alignment
 

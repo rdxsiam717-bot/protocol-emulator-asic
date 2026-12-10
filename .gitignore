@@ -11,3 +11,11 @@ test/sim_build
 test/__pycache__/
 test/results.xml
 test/gate_level_netlist.v
+
+# Project-generated files (kept out of the repo)
+__pycache__/
+*.pyc
+*.vvp
+demo/*.vcd
+demo/results.xml
+staging/
