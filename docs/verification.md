@@ -261,11 +261,17 @@ Reconciliation for the two hardened stages (metrics.csv):
 | gds #36 Stage A | 102,284 | 80,031 | 22,253 | 20,362 |
 | gds #39 Stage B | 103,146 | 76,972 | 26,174 | 23,650 |
 
-The difference between the last two columns is the tap-cell
-count (1,891 in #36; 2,524 in #39), derived by subtraction.
-Earlier text quoting 20,362 and 23,650 used the excl-fill/tap
-definition; those figures are superseded by 22,253 and 26,174
-under the definition above. Synthesis-only cell counts (17,590 /
+The last column is the Tiny Tapeout run-page figure. Its
+difference from the stdcell column (1,891 in #36; 2,524 in
+#39) was originally read as a tap-cell count; the gds #50
+reconciliation in the final-candidate section below shows
+that the run-page figure subtracts tie cells and antenna
+cells as well as fill, so these differences are tie-plus-
+antenna counts on that definition, not tap cells. The final
+netlists measured for #50 and #84 contain zero tap-cell
+instances. Earlier text quoting 20,362 and 23,650 used the
+run-page definition; those figures are superseded by 22,253
+and 26,174 under the definition above. Synthesis-only cell counts (17,590 /
 19,188 / 24,320) are Yosys `stat` counts before hardening and
 are labelled as synthesis counts where used.
 
@@ -378,13 +384,44 @@ of 5,221 cells (38,041 - 32,820) is exactly the physical
 additions: 4,489 timing-repair buffers + 536 clock cells +
 196 antenna cells.
 
-Area against the tile budget: the nominal 8x4 tile area at
-202 x 155 um per tile is 32 x 31,310 = 1,001,920 um2 (about
-1.0 mm2). The placed core is 1,208,170 um2 and the die
-1,225,260 um2 (the flow's 8x4 floorplan including margins);
-the standard cells themselves occupy 564,961 um2, which is
-46.76 percent of the core. The design fits the 8x4 area with
-clean GDS and precheck 10/10.
+Area against the tile budget, reconciled. The flow floorplans
+the 8x4 design with `DIE_AREA [0, 0, 1724.16, 710.64]` um
+(resolved config), so the IHP tile pitch is 1724.16 / 8 =
+215.52 um wide and 710.64 / 4 = 177.66 um high, a tile area of
+38,292 um2 and a die area (`design__die__area`) of 1,225,260
+um2. The placed core (`design__core__area`) is 1,208,170 um2
+(1718.40 x 703.08 um, the die minus the IO-ring margins). An
+earlier draft of this section compared the core against a
+nominal 1,001,920 um2 from 202 x 155 um tiles; those are the
+Sky130 Tiny Tapeout tile dimensions, not the IHP ones, and
+that comparison is withdrawn: on IHP the binding 8x4 area is
+the 1,225,260 um2 die. The standard cells occupy
+`design__instance__area__stdcell` = 564,961 um2, which is
+`design__instance__utilization` = 0.467616 of the core
+(564,961 / 1,208,170 = 0.46762). The design fits the 8x4 area
+with clean GDS and precheck 10/10.
+
+Tap cells, reconciled. metrics.csv carries no tap key, and
+the final netlists contain zero `sg13cmos5l_tap` instances —
+measured in both the gds #50 tt_submission netlist and the
+gds #84 final netlist. The tap count is therefore 0 in both
+runs, and `design__instance__count__stdcell` (38,041) already
+excludes fill (`design__instance__count__class:fill_cell` =
+71,593) with nothing further to subtract for taps. The roughly
+3,000 "tap" cells implied by gds #50 came from the Tiny
+Tapeout run page figure of 33,681 cells "excluding fill and
+tap cells" against `design__instance__count__stdcell` =
+36,750. That page figure subtracts more than fill: 109,358
+total instances − 72,608 fill − 2,950 tie cells (tiehi 2,947
++ tielo 3, counted in the #50 netlist) − 119 antenna cells
+(`design__instance__count__class:antenna_cell`) = 33,681
+exactly. The implied 3,069 was tie plus antenna cells, not
+tap cells. On the same page definition the final candidate
+counts 109,634 − 71,593 − 3,156 − 196 = 34,689. Both
+definitions are stated wherever a cell count appears in this
+document: 38,041 hardened standard cells excluding fill (tap
+0), and 34,689 on the run-page definition that also excludes
+tie and antenna cells.
 
 The organizers' guideline of about 1K logic cells per tile
 (about 32,000 for 8x4) is a logic-capacity guideline, so the
@@ -440,6 +477,37 @@ byte), not to RTL behaviour. Both frames now match the host
 protocol (SM_SELECT first, 4-byte push payload, zero-length pop),
 and the rerun above is clean. Reproduce with
 `python3 tools/rand_verify/run_rand.py 50 1`.
+
+What this test does and does not establish. The reference model
+was written by the same AI agent that wrote the RTL (see the
+AI-use disclosure below), working from the same understanding
+of the intended behaviour. A clean run therefore establishes
+that the RTL and the model agree cycle-for-cycle over 8.47
+million randomly generated instructions, which catches
+implementation slips where the RTL diverges from the behaviour
+its author intended: wrong bit packing, off-by-one timing,
+stall handling, queue accounting. It does not establish that
+the intended behaviour is itself correct. A misunderstanding
+shared by the model and the RTL passes silently, and the
+model's control-event timing comes from probes in the bench,
+so host-protocol sequencing around restart and capture enable
+is taken from the RTL run rather than independently predicted.
+The directed benches (V1, V2) and the formal properties are
+the checks that anchor behaviour to the specification; this
+test is breadth, not an independent oracle.
+
+A human reviewer checking the shared assumptions should start
+from `docs/isa-reference.md`, in this order: the Machine model
+section (state machine state, tick and delay semantics), the
+Instruction format section with its JMP conditions, WAIT
+sources, IN sources, OUT destinations, MOV, SET destinations
+and Shift behaviour subsections (the exact semantics the model
+encodes), the Host interface section (register map and the
+FIFO_PUSH32/FIFO_POP32 frame forms), and the Timestamped edge
+capture section (queue order, delta and gap record packing).
+The model code in `tools/rand_verify/model.py` mirrors those
+sections; any place where the model and the ISA document
+disagree is a finding against one of them.
 
 ## Programmability evidence
 
