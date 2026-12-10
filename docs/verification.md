@@ -277,6 +277,162 @@ They grow with flop count and with short flop-to-flop paths
 normal cost of a flop-heavy design, not a defect; the count is
 reported at every gds run.
 
+Final design reconciliation (gds #82, same numbers in #74 and
+#67): the synthesis netlist carries 32,820 sg13cmos5l instances
+(0 of them IO pad cells). The hardened design reports 38,041
+cells under the definition above (total instances 109,634,
+including 71,593 fill cells), at utilisation 0.467616. The
+difference of 5,221 cells is accounted for exactly by
+place-and-route additions: 4,489 timing-repair buffers, 536
+clock-tree buffers and inverters (533 + 3) and 196 antenna
+cells (4,489 + 536 + 196 = 5,221). The hardened breakdown by
+class: 3,516 sequential, 19,653 multi-input combinational,
+8,999 buffers, 652 inverters, 4,489 timing-repair buffers
+(the 3,746 hold buffers are a sub-count of the buffer
+classes), 536 clock cells and 196 antenna cells; these sum to
+38,041. **The final count is 38,041 cells at utilisation
+0.467616. The design occupies 8x4 = 32 tiles, so at the
+organizers' rough guideline of about 1K cells per tile (about
+32,000 cells) the final design is above that guideline**; it
+fits the 8x4 tile area with clean GDS and precheck 10/10,
+which is the binding limit.
+
+### Final candidate cell and area table
+
+Final candidate: queue design, RTL commit c36a6bf (RTL hash
+0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7),
+final-candidate commit 4913d3bb277d759dc28077dae4e663185a27b6de
+(test files only; RTL unchanged), tagged `submission-candidate-1`.
+The final-candidate run is gds #84 (run 48478859119): gds job
+success, precheck 10/10, and gl_test green in the same run —
+TESTS=2 PASS=2 FAIL=0 SKIP=0 on the post-layout netlist
+(`test/gate_level_netlist.v` copied from `tt_submission/*.v`),
+compiled with sg13cmos5l_io.v, sg13cmos5l_stdcell.v and
+sg13cmos5l_udp.v and without USE_POWER_PINS; simulation time
+10,007,999.66 ns, real time 888.33 s. Applied CLOCK_PERIOD
+16.667 ns (resolved config; every corner SDC confirms
+`create_clock -name clk -period 16.6670`). Timing: slow-corner
+setup worst slack +2.4682 ns, fast-corner hold +0.1000 ns, 0
+setup and 0 hold violating endpoints, fmax 73.7580 MHz —
+identical to gds #67, #74, #82 and #83, as expected for a
+deterministic flow on unchanged RTL. The two earlier gl_test
+failures were testbench faults, root-caused and fixed: #82
+compiled with USE_POWER_PINS while the hardened netlist carries
+no VDD/VSS connections, so the power-aware cell models forced
+every flop output to X; #83 tied VPWR/VGND ports the netlist
+does not have and failed at elaboration. Dropping
+USE_POWER_PINS (4913d3b) is the correct fix, verified locally on
+the post-layout netlist before pushing. Sources for the table
+below: `tt_submission/stats/metrics.csv`
+and `tt_submission/stats/synthesis-stats.txt` from that run,
+the post-PnR state report (`55-openroad-stapostpnr`), and
+standalone Yosys synthesis for the per-module rows (slow
+corner liberty sg13cmos5l_stdcell_slow_1p08V_125C, default ABC
+script; the flow synthesis uses DELAY 4, so standalone counts
+are smaller and are labelled as standalone).
+
+| Number | Value | Definition and source |
+|---|---|---|
+| Flow synthesis cells | 32,820 | Instances in the Yosys synthesis netlist (`design__instance__count`, 06-yosys-synthesis state; synthesis-stats.txt "32820 cells", area 483,298.9 um2) |
+| Standalone synthesis, whole design | 13,079 cells, 126,722.7 um2 | Yosys `stat` on the flat top module, slow liberty, default ABC script (not the flow's DELAY 4) |
+| PIO state machine core (each) | 2,946 cells, 29,454.5 um2 | Standalone `stat`, module pio_sm (x2 in the design) |
+| Capture queue unit (each) | 967 cells, 8,145.6 um2 | Standalone `stat`, module capture_unit (x2) |
+| FIFO (each) | 198 cells, 1,507.8 um2 | Standalone `stat`, module fifo_sync (x4) |
+| Instruction memory, fetch, host registers and PIO glue | 2,622 cells, 32,100.7 um2 | By subtraction: pio_block standalone (11,240 cells, 113,332.1 um2) minus 2 cores, 2 capture units and 4 FIFOs |
+| UART host link (TX + RX) | 423 cells, 3,619.6 um2 | Standalone `stat`: uart_tx 168 cells / 1,404.3 um2, uart_rx 255 / 2,215.3 um2 |
+| SPI engine | 151 cells, 1,101.3 um2 | Standalone `stat`, module spi_master |
+| I2C engine | 204 cells, 1,565.1 um2 | Standalone `stat`, module i2c_master |
+| Top level (host protocol, pin mux, registers) | 1,061 cells, 7,104.6 um2 | By subtraction: flat standalone total minus pio_block and the four engines |
+| Hardened cells, excluding fill | 38,041 | `design__instance__count__stdcell` (metrics.csv): standard-cell instances excluding fill cells |
+| Hardened cells, excluding fill and tap | 38,041 | Tap-cell count is 0: the final netlist contains no sg13cmos5l tap-cell instances (fill is 71,593 = fill_1 11,403 + fill_2 10,544 + decap_4 8,503 + decap_8 41,143, counted in the final netlist) |
+| Sequential cells | 3,516 | `design__instance__count__class:sequential_cell` |
+| Multi-input combinational cells | 19,653 | `design__instance__count__class:multi_input_combinational_cell` |
+| Inverters | 652 | `design__instance__count__class:inverter` |
+| Buffers (plain) | 8,999 | `design__instance__count__class:buffer` |
+| Timing-repair buffers | 4,489 | `design__instance__count__class:timing_repair_buffer` |
+| Hold buffers | 3,746 | `design__instance__count__hold_buffer`; a sub-count inside the buffer classes above (it overlaps them and must not be added again) |
+| Clock buffers and inverters | 533 + 3 = 536 | `design__instance__count__class:clock_buffer` and `clock_inverter` |
+| Antenna cells | 196 | `design__instance__count__class:antenna_cell` |
+| Tap cells | 0 | Counted in the final netlist; none present |
+| Fill cells | 71,593 | `design__instance__count__class:fill_cell` (excluded from the 38,041) |
+| Total instances | 109,634 | `design__instance__count` = 38,041 + 71,593 |
+| Standard-cell area | 564,961 um2 | `design__instance__area__stdcell` |
+| Core area | 1,208,170 um2 | `design__core__area` (core 1718.40 x 703.08 um) |
+| Die area | 1,225,260 um2 | `design__die__area` (1724.16 x 710.64 um) |
+| Instance utilisation | 0.467616 | `design__instance__utilization`: standard-cell area over core area |
+| Routed wirelength | 2,173,475 um | `route__wirelength`; the flow reports no routing-utilisation percentage in metrics.csv |
+
+The class counts 3,516 + 19,653 + 652 + 8,999 + 4,489 + 536 +
+196 sum to 38,041 exactly. The hold-buffer count (3,746) is
+the one overlapping class: those buffers are already counted
+inside the buffer classes. The synthesis-to-hardened growth
+of 5,221 cells (38,041 - 32,820) is exactly the physical
+additions: 4,489 timing-repair buffers + 536 clock cells +
+196 antenna cells.
+
+Area against the tile budget: the nominal 8x4 tile area at
+202 x 155 um per tile is 32 x 31,310 = 1,001,920 um2 (about
+1.0 mm2). The placed core is 1,208,170 um2 and the die
+1,225,260 um2 (the flow's 8x4 floorplan including margins);
+the standard cells themselves occupy 564,961 um2, which is
+46.76 percent of the core. The design fits the 8x4 area with
+clean GDS and precheck 10/10.
+
+The organizers' guideline of about 1K logic cells per tile
+(about 32,000 for 8x4) is a logic-capacity guideline, so the
+honest comparison is against the logic the design synthesises
+to, not against physical repair cells: flow synthesis is
+32,820 cells, just above the roughly 32,000 guideline, and
+the hardened 38,041 is higher because place-and-route adds
+5,221 physical cells (timing repair, clock tree, antenna)
+that carry no logic. Stated plainly: **the design is above
+the 1K-per-tile guideline in both synthesis cells (32,820)
+and hardened cells (38,041), and it fits the 8x4 tile area
+(46.76 percent utilisation) and passes precheck 10/10, which
+are the binding limits.**
+
+## Random constrained verification
+
+A cycle-accurate Python reference model of the two state machines,
+the instruction-memory banks, the FIFOs and the capture units
+(`tools/rand_verify/model.py`) runs in lockstep with the RTL bench
+(`tb/tb_rand.sv`). Each seed generates two random programs (weighted
+opcodes, delays from {0, 1, 2, 3, 5, 8, 15, 31}, clock dividers
+1–4, random pin windows, wrap ranges, shift settings and pull
+thresholds), random TX preloads, random capture masks and
+polarities, and a random pin-stimulus window of 1,500–4,000 cycles
+with dense toggle bursts. The bench loads the design over the real
+UART host protocol, records every pin change in the window, and
+reads back the RX FIFO contents, drop counters and overflow flags.
+The model predicts the initial pin state, the full pin trace, the
+RX contents, the drop counters and the overflow flags; any
+difference is a mismatch. Control-event timing (restart, capture
+enable and disable) is taken from probes in the bench, so the model
+runs the same number of pre-window cycles as the RTL.
+
+Measured result, 50 seeds (seeds 1–50), final RTL
+`0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7`,
+run 2026-12-10:
+
+- Instructions executed (model count): 8,470,088
+- Stall cycles: 8,146,805
+- Opcodes covered: all 8 of 8
+- Delay values covered: 0, 1, 2, 3, 5, 8, 15, 31
+- RX FIFO full cycles: SM0 6,717,909; SM1 6,390,710
+- Capture queue full cycles: 6,716,690
+- Capture drops (model count): 79,439 pin-events
+- Seeds with the two SMs on different instruction-memory banks: 33
+- RX words compared: 296
+- Mismatches: 0
+
+The first 50-seed run reported 27 mismatches, all traced to two
+testbench frame bugs (a 5-byte FIFO_PUSH32 frame with an SM byte
+that never committed, and a FIFO_POP32 frame with a wrong length
+byte), not to RTL behaviour. Both frames now match the host
+protocol (SM_SELECT first, 4-byte push payload, zero-length pop),
+and the rerun above is clean. Reproduce with
+`python3 tools/rand_verify/run_rand.py 50 1`.
+
 ## Programmability evidence
 
 Protocols written with only the assembler (`tools/pioasm.py`),
@@ -322,3 +478,53 @@ final RTL after the timing fix; the hash is updated then.
   (33.9 ms at 60 MHz). The host must drain capture records
   inside that window or records drop (counted in
   CAPTURE_DROPS).
+- **Capture queue depth:** 8 edge-cycles per state machine
+  (up to 64 pin events). Edges arriving while the queue is
+  full are dropped and counted (saturating 8-bit counter) with
+  a sticky overflow flag; the host must drain records through
+  the RX FIFO to keep up.
+- **Pad and mux delay:** the state machines sample pins
+  through two-flop synchronizers and drive them through the
+  pin mux, so a pin change is visible to a program two system
+  clocks after it happens, and program outputs reach the pins
+  one clock after the executing cycle. The capture unit
+  compensates its own 2-cycle input latency in the timestamps,
+  but protocols that sample and respond within one state
+  machine cycle (for example a fast acknowledge) must budget
+  these fixed delays.
+- **Clock accuracy:** all rates derive from the demo board's
+  60 MHz clock. The UART divider gives 115163 baud nominal at
+  60 MHz (521 divider); other baud settings measured 9609 at
+  9600 (+0.09 percent) and 461467 at 460800 (+0.14 percent).
+  If the board clock is off, every protocol rate is off by
+  the same ratio; the dividers are host-programmable to
+  retarget.
+
+## What was NOT verified
+
+- **No silicon.** Nothing here was measured on fabricated
+  hardware. All timing numbers are signoff STA from the
+  hardening flow (LibreLane/OpenROAD, three corners), and all
+  functional numbers are simulation results.
+- **No post-layout timing beyond the flow.** The only
+  post-layout evidence is the flow's own STA, DRC, LVS and
+  antenna checks plus the gate-level cocotb test on the
+  hardened netlist. No extracted-parasitic simulation, no
+  IR-drop or electromigration analysis, and no clock-jitter
+  analysis were done.
+- **Formal bounds.** Capture properties P1, P3 and P4 are
+  proved on the reduced model (TS_W=2 and TS_W=3, 2 pins) and
+  bounded to depth 14 by BMC on the full harness. P2 and P5
+  are inconclusive under PDR (no counterexample, no proof);
+  they are bounded to depth 14. The PIO core has bounded
+  formal checks to depth 30 only. Nothing labelled bounded
+  in this document is a proof.
+- **Demo board and loaders.** The MicroPython loader is
+  untested on hardware. The demo board pinout was checked
+  against board documentation, not against a physical board.
+- **Protocols not exercised:** 10Mbit Ethernet (out of scope),
+  USB host enumeration against a real host stack (loopback
+  and ACK handshake only, in simulation), and any protocol
+  needing pins beyond the eight uio lines.
+- **Power and area signoff** beyond the flow's utilisation
+  and cell counts was not measured.

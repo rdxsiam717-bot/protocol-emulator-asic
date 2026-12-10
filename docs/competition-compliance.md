@@ -16,11 +16,20 @@ unless a flow error forces a fix.
   48348254048), applied CLOCK_PERIOD 16.667 ns quoted from the
   resolved config, slow-corner setup worst slack +2.4682 ns, TNS 0.0,
   0 violating endpoints, precheck 10/10 on both runs.
-- [ ] One final-candidate commit with gds, precheck 10/10 and
-  gl_test green in the same CI run. The gl_test elaboration failure
-  (missing ihp_dff_r, ihp_mux2, ihp_mux4 models) is root-caused to
-  the missing sg13cmos5l_udp.v primitives file in test/Makefile; the
-  include fix is prepared and its CI result will close this item.
+- [x] One final-candidate commit with gds, precheck 10/10 and
+  gl_test green in the same CI run: commit
+  4913d3bb277d759dc28077dae4e663185a27b6de, tagged
+  `submission-candidate-1`, gds #84 (run 48478859119). Applied
+  CLOCK_PERIOD 16.667 ns; slow-corner setup worst slack
+  +2.4682 ns, fast-corner hold +0.1000 ns, 0 violating endpoints,
+  stdcell 38,041, utilisation 0.467616. gl_test green on the
+  post-layout netlist: TESTS=2 PASS=2 FAIL=0 SKIP=0, simulation
+  time 10,007,999.66 ns, real time 888.33 s. The earlier gl_test
+  failures were testbench faults (missing sg13cmos5l_udp.v
+  primitives, then USE_POWER_PINS compiled against a netlist
+  with no power connections, then VPWR/VGND ties to ports the
+  netlist does not have), each root-caused and fixed; the RTL
+  never changed.
 - [x] Final-RTL decision taken 10 Dec 2026 from gds #76 versus
   #74: prefetch not measurably better overall (slow setup +0.1499
   ns against +2.4682 ns, fast hold −0.0034 ns against +0.1000 ns,
