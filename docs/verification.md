@@ -359,6 +359,7 @@ are smaller and are labelled as standalone).
 | Top level (host protocol, pin mux, registers) | 1,061 cells, 7,104.6 um2 | By subtraction: flat standalone total minus pio_block and the four engines |
 | Hardened cells, excluding fill | 38,041 | `design__instance__count__stdcell` (metrics.csv): standard-cell instances excluding fill cells |
 | Hardened cells, excluding fill and tap | 38,041 | Tap-cell count is 0: the final netlist contains no sg13cmos5l tap-cell instances (fill is 71,593 = fill_1 11,403 + fill_2 10,544 + decap_4 8,503 + decap_8 41,143, counted in the final netlist) |
+| Cells excluding fill, tie and antenna | 34,689 | 109,634 − 71,593 fill − 3,156 tie cells (tiehi 3,153 + tielo 3, counted in the final netlist) − 196 antenna cells (`design__instance__count__class:antenna_cell`); the Tiny Tapeout run-page definition |
 | Sequential cells | 3,516 | `design__instance__count__class:sequential_cell` |
 | Multi-input combinational cells | 19,653 | `design__instance__count__class:multi_input_combinational_cell` |
 | Inverters | 652 | `design__instance__count__class:inverter` |
@@ -384,22 +385,34 @@ of 5,221 cells (38,041 - 32,820) is exactly the physical
 additions: 4,489 timing-repair buffers + 536 clock cells +
 196 antenna cells.
 
-Area against the tile budget, reconciled. The flow floorplans
-the 8x4 design with `DIE_AREA [0, 0, 1724.16, 710.64]` um
-(resolved config), so the IHP tile pitch is 1724.16 / 8 =
-215.52 um wide and 710.64 / 4 = 177.66 um high, a tile area of
-38,292 um2 and a die area (`design__die__area`) of 1,225,260
-um2. The placed core (`design__core__area`) is 1,208,170 um2
-(1718.40 x 703.08 um, the die minus the IO-ring margins). An
-earlier draft of this section compared the core against a
-nominal 1,001,920 um2 from 202 x 155 um tiles; those are the
-Sky130 Tiny Tapeout tile dimensions, not the IHP ones, and
-that comparison is withdrawn: on IHP the binding 8x4 area is
-the 1,225,260 um2 die. The standard cells occupy
-`design__instance__area__stdcell` = 564,961 um2, which is
-`design__instance__utilization` = 0.467616 of the core
-(564,961 / 1,208,170 = 0.46762). The design fits the 8x4 area
-with clean GDS and precheck 10/10.
+Area, final wording. The authoritative numbers are the
+measured values from the final run's resolved config and
+metrics.csv:
+
+- Die: `DIE_AREA [0, 0, 1724.16, 710.64]` um in the resolved
+  config (`tt_submission/resolved.json`, written by the Tiny
+  Tapeout support tools from the 8x4 tile selection in
+  info.yaml); `design__die__area` = 1,225,260 um2.
+- Tile: 1724.16 / 8 = 215.52 um wide and 710.64 / 4 = 177.66
+  um high (38,292 um2 per tile), from the same `DIE_AREA`
+  value. The support tools' 6x4 rectangle, 1289.28 x 710.64
+  um, gives the same pitch (1289.28 / 6 = 215.52 um).
+- Core: `design__core__area` = 1,208,170 um2 (1718.40 x
+  703.08 um, the die minus the IO-ring margins).
+- Standard cells: `design__instance__area__stdcell` =
+  564,961 um2; `design__instance__utilization` = 0.467616
+  (564,961 / 1,208,170 = 0.46762).
+
+Alongside those, the organizers' figures, labelled as their
+approximate guideline: the Jane Street announcement gives
+"approximately 202um x 155um per tile", "about 1.0 mm2 of
+nominal tile area" for 8x4, and about 1K logic cells per tile
+(about 32K for 8x4). The measured die area, 1,225,260 um2, is
+about 20 percent larger than that nominal 1,001,920 um2
+(1,225,260 / 1,001,920 = 1.22), because the flow's actual
+tile pitch is 215.52 x 177.66 um. The design fits the 8x4
+slot at 46.76 percent utilisation and passes precheck 10/10,
+which are the binding limits.
 
 Tap cells, reconciled. metrics.csv carries no tap key, and
 the final netlists contain zero `sg13cmos5l_tap` instances —
@@ -416,25 +429,34 @@ total instances − 72,608 fill − 2,950 tie cells (tiehi 2,947
 + tielo 3, counted in the #50 netlist) − 119 antenna cells
 (`design__instance__count__class:antenna_cell`) = 33,681
 exactly. The implied 3,069 was tie plus antenna cells, not
-tap cells. On the same page definition the final candidate
-counts 109,634 − 71,593 − 3,156 − 196 = 34,689. Both
-definitions are stated wherever a cell count appears in this
-document: 38,041 hardened standard cells excluding fill (tap
-0), and 34,689 on the run-page definition that also excludes
-tie and antenna cells.
+tap cells. The two hardened cell definitions, clearly
+labelled:
 
-The organizers' guideline of about 1K logic cells per tile
-(about 32,000 for 8x4) is a logic-capacity guideline, so the
-honest comparison is against the logic the design synthesises
-to, not against physical repair cells: flow synthesis is
-32,820 cells, just above the roughly 32,000 guideline, and
-the hardened 38,041 is higher because place-and-route adds
-5,221 physical cells (timing repair, clock tree, antenna)
-that carry no logic. Stated plainly: **the design is above
-the 1K-per-tile guideline in both synthesis cells (32,820)
-and hardened cells (38,041), and it fits the 8x4 tile area
-(46.76 percent utilisation) and passes precheck 10/10, which
-are the binding limits.**
+- **34,689** — cells excluding fill, tie and antenna cells:
+  109,634 total instances (`design__instance__count`) −
+  71,593 fill (`design__instance__count__class:fill_cell`) −
+  3,156 tie cells (tiehi 3,153 + tielo 3, counted in the
+  final netlist) − 196 antenna cells
+  (`design__instance__count__class:antenna_cell`).
+- **38,041** — standard-cell count excluding fill:
+  `design__instance__count__stdcell` (tap count 0, so
+  excluding fill and tap gives the same number).
+
+The organizers' about-32K guideline is a logic-cell
+guideline, so the number to compare with it is the
+synthesised logic count, 32,820 cells
+(`design__instance__count` at the synthesis step), because
+both hardened definitions include physical cells that carry
+no logic. Of the two hardened definitions, 34,689 is the
+closer comparator: it removes the 3,156 tie cells and 196
+antenna cells, which are not logic at all, while 38,041
+includes them; both still contain timing-repair and clock
+buffers (4,489 + 536) that synthesis does not. Stated
+plainly: **the design is above the about-32K guideline on
+every definition — 32,820 synthesis cells, 34,689 excluding
+fill, tie and antenna, and 38,041 standard cells excluding
+fill — and it fits the 8x4 slot (46.76 percent utilisation)
+and passes precheck 10/10, which are the binding limits.**
 
 ## Random constrained verification
 
