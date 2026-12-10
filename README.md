@@ -1,5 +1,51 @@
 # Protocol Emulator ASIC
 
+## Judge's guide (one page)
+
+**What the chip is.** A programmable protocol emulator: two
+PIO-style pin engines run 16-bit pin programs loaded at runtime
+over a UART host link, so new serial protocols can be supported
+after fabrication. Built-in SPI and I2C master engines cover the
+common cases, and a per-engine capture unit timestamps pin edges
+into 32-bit records. The design is SystemVerilog, hardened on
+Tiny Tapeout's IHP 130 nm CMOS5L flow at 8x4 tiles and a 60 MHz
+demo-board clock. Final candidate: commit `4913d3b`, tag
+`submission-candidate-1` — gds, precheck 10/10 and gate-level
+test green in one CI run (gds #84), with the full gate-level
+protocol suite passing in gds #92.
+
+**Run the tests (one command).** Install Icarus Verilog and
+Python 3, then from the repo root:
+
+```sh
+bash scripts/run_benches.sh
+```
+
+It runs the engine bench (73 checks), the programmable-engine
+bench (2,230 checks, loads every example program) and, when
+cocotb is installed, the cocotb regression (3 tests). It prints
+`ALL BENCHES PASSED` and exits 0 when everything passes.
+
+**Where things are.**
+
+| Looking for | Path |
+| --- | --- |
+| Instruction set and architecture | `docs/isa-reference.md` |
+| Assembler | `tools/pioasm.py` (`python3 tools/pioasm.py examples/spi_master.pio -o examples/spi_master.hex`) |
+| Example programs | `examples/` (UART, SPI, I2C, USB, WS2812, SWD, 1-Wire, PS/2, JTAG) |
+| Verification write-up | `docs/verification.md` (measured results, formal bounds, limits, what was not verified) |
+| Host tools and demo-board guide | `tools/host.py`, `tools/micropython_loader.py`, `docs/host-guide.md` |
+| RTL | `src/` (9 SystemVerilog files) |
+| Formal harnesses and logs | `formal/` |
+
+**Status.** RTL frozen; timing closed at 60 MHz (+2.4682 ns
+slow-corner setup slack, 0 violating endpoints); random
+constrained verification clean over 50 seeds and 8,470,088
+instructions with 0 mismatches. Known limits are stated in
+`docs/verification.md`, including that the design sits above
+the organisers' roughly 1K-cells-per-tile guideline while
+fitting the 8x4 area and passing precheck 10/10.
+
 A programmable protocol emulator for the Jane Street Protocol Emulator
 ASIC Competition, built on Tiny Tapeout's IHP 130 nm CMOS5L flow
 (8x4 tiles, 60 MHz demo-board clock).
@@ -16,7 +62,11 @@ The chip is a small programmable pin engine. A host talks to it over a
 
 ## Quickstart (10 minutes)
 
-Needs Icarus Verilog (`iverilog`) and Python 3. From the repo root:
+Needs Icarus Verilog (`iverilog`) and Python 3. On Debian/Ubuntu:
+`sudo apt install iverilog python3`. On macOS: `brew install
+icarus-verilog`. The cocotb regression is optional and needs
+`pip install cocotb==1.9.2`; without it the script runs the two
+SystemVerilog benches and says so. From the repo root:
 
 ```sh
 bash scripts/run_benches.sh
@@ -25,7 +75,7 @@ bash scripts/run_benches.sh
 That one command runs the engine bench (73 checks), the programmable
 engine bench (2230 checks, loads every example program) and, when
 cocotb is installed (`pip install cocotb==1.9.2`), the cocotb
-regression (2 tests). It prints `ALL BENCHES PASSED` and exits 0 when
+regression (3 tests). It prints `ALL BENCHES PASSED` and exits 0 when
 everything passes.
 
 Assemble an example program (writes the hex file next to the source):
