@@ -322,7 +322,15 @@ no VDD/VSS connections, so the power-aware cell models forced
 every flop output to X; #83 tied VPWR/VGND ports the netlist
 does not have and failed at elaboration. Dropping
 USE_POWER_PINS (4913d3b) is the correct fix, verified locally on
-the post-layout netlist before pushing. Sources for the table
+the post-layout netlist before pushing. A third gate-level test
+was then added (commit 2ecfd8d): it loads and runs real protocol
+programs on the hardened netlist — a UART TX program whose 0xA5
+byte is decoded from pin edges, and an SPI master program checked
+against a cocotb SPI slave (MOSI 0xA5, MISO 0x3C). Run gds #92
+(run 48523067739) passed all three gate-level tests:
+TESTS=3 PASS=3 FAIL=0 SKIP=0, simulation time 32,040,634.99 ns,
+real time 2,895.47 s (protocol test 1,992.340 s of it), precheck
+10/10, timing identical to #84. Sources for the table
 below: `tt_submission/stats/metrics.csv`
 and `tt_submission/stats/synthesis-stats.txt` from that run,
 the post-PnR state report (`55-openroad-stapostpnr`), and
