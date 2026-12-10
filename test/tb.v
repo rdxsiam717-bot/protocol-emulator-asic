@@ -20,20 +20,12 @@ module tb ();
   wire [7:0] uio_out;
   wire [7:0] uio_oe;
 
-`ifdef GL_TEST
-  // The gate-level netlist has VPWR/VGND ports and the stdcell
-  // models gate every flop output with power_good (VDD===1 &&
-  // VSS===0). Floating power pins force all outputs to X, so tie
-  // them here (standard Tiny Tapeout GL testbench pattern).
-  wire VPWR = 1'b1;
-  wire VGND = 1'b0;
-`endif
-
+  // The hardened netlist carries no VPWR/VGND ports and no VDD/VSS
+  // cell connections (measured: zero VPWR and zero VDD occurrences
+  // in tt_submission/tt_um_hriduan_protocol_emulator.v). The GL
+  // compile therefore does not define USE_POWER_PINS, so the
+  // stdcell models do not gate flop outputs on power_good.
   tt_um_hriduan_protocol_emulator user_project (
-`ifdef GL_TEST
-      .VPWR   (VPWR),
-      .VGND   (VGND),
-`endif
       .ui_in  (ui_in),
       .uo_out (uo_out),
       .uio_in (uio_in),

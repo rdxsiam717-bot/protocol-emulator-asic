@@ -10,7 +10,9 @@ else
 SIM_BUILD = sim_build/gl
 COMPILE_ARGS += -DGL_TEST
 COMPILE_ARGS += -DFUNCTIONAL
-COMPILE_ARGS += -DUSE_POWER_PINS
+# No USE_POWER_PINS: the hardened netlist has no VPWR/VGND ports
+# and no VDD/VSS cell connections, so power-aware models would
+# float VDD/VSS and force every flop output to X.
 COMPILE_ARGS += -DSIM
 COMPILE_ARGS += -DUNIT_DELAY=\#1
 VERILOG_SOURCES += $(PDK_ROOT)/ihp-sg13cmos5l/libs.ref/sg13cmos5l_io/verilog/sg13cmos5l_io.v
