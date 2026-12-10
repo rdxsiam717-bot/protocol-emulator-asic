@@ -1,10 +1,12 @@
 // Self-checking testbench for tt_um_hriduan_protocol_emulator.
-// Clock 50 MHz. UART bit period = 434 clocks = 8680 ns.
+// Clock 60 MHz (demo board). UART bit period = 521 clocks = 8683 ns.
 // Tests: PING, register write/read, SPI transfer with slave model,
 // I2C write and read with slave model, GPIO set, bad command.
 `timescale 1ns/1ps
 module tb_protocol_emulator;
-    int BIT_NS = 8680;  // 434 clocks at 50 MHz; test changes it for the 60 MHz divider
+    int BIT_NS = 8683;
+    int t_scl1 = 0;
+    int t_scl2 = 0;  // 521 clocks at 60 MHz; test changes it for the 50 MHz divider
 
     logic        clk = 0;
     logic        rst_n = 0;
@@ -14,7 +16,7 @@ module tb_protocol_emulator;
     logic [7:0] uio_out;
     logic [7:0] uio_oe;
 
-    always #10 clk = ~clk;
+    always #8.333 clk = ~clk;
 
     tt_um_hriduan_protocol_emulator dut (
         .ui_in(ui_in), .uo_out(uo_out),
@@ -99,7 +101,41 @@ module tb_protocol_emulator;
     logic [7:0] spi_slave_tx = 8'h3C;
     logic [7:0] spi_slave_rx = 8'h00;
     integer   spi_bit;
+    int       spi_mode = 0;
+    // Mode 3 slave: SCK idles high, MOSI sampled on rising edge,
+    // MISO changes on falling edge.
     always @(negedge spi_cs_n) begin
+        if (spi_mode == 3) begin
+            spi_slave_rx = 8'h00;
+            for (spi_bit = 7; spi_bit >= 0; spi_bit = spi_bit - 1) begin
+                @(negedge spi_sck);
+                spi_miso = spi_slave_tx[spi_bit];
+                @(posedge spi_sck);
+                spi_slave_rx[spi_bit] = spi_mosi;
+            end
+        end else if (spi_mode == 1) begin
+            // Mode 1: idle low, data changes on rising, sampled on falling.
+            spi_slave_rx = 8'h00;
+            for (spi_bit = 7; spi_bit >= 0; spi_bit = spi_bit - 1) begin
+                @(posedge spi_sck);
+                spi_miso = spi_slave_tx[spi_bit];
+                @(negedge spi_sck);
+                spi_slave_rx[spi_bit] = spi_mosi;
+            end
+        end else if (spi_mode == 2) begin
+            // Mode 2: idle high, sampled on falling, changes on rising.
+            spi_slave_rx = 8'h00;
+            spi_miso = spi_slave_tx[7];
+            for (spi_bit = 7; spi_bit >= 0; spi_bit = spi_bit - 1) begin
+                @(negedge spi_sck);
+                spi_slave_rx[spi_bit] = spi_mosi;
+                @(posedge spi_sck);
+                if (spi_bit > 0) spi_miso = spi_slave_tx[spi_bit - 1];
+            end
+        end
+    end
+    always @(negedge spi_cs_n) begin
+        if (spi_mode == 0) begin
         spi_miso = spi_slave_tx[7];
         spi_slave_rx = 8'h00;
         for (spi_bit = 7; spi_bit >= 0; spi_bit = spi_bit - 1) begin
@@ -107,6 +143,7 @@ module tb_protocol_emulator;
             spi_slave_rx[spi_bit] = spi_mosi;
             @(negedge spi_sck);
             if (spi_bit > 0) spi_miso = spi_slave_tx[spi_bit - 1];
+        end
         end
     end
 
@@ -220,6 +257,90 @@ module tb_protocol_emulator;
         expect_byte(8'h01, "I2C NACK len");
         expect_byte(8'h01, "I2C NACK status");
 
+        // SPI mode 3 (CPOL=1, CPHA=1): XFER 0xA5, slave returns 0x3C
+        uart_send(8'h02); uart_send(8'h02); uart_send(8'h01); uart_send(8'h03);
+        expect_byte(8'h82, "SPI_CFG mode3 resp");
+        expect_byte(8'h00, "SPI_CFG mode3 len");
+        spi_mode = 3;
+        uart_send(8'h04); uart_send(8'h01); uart_send(8'hA5);
+        expect_byte(8'h84, "SPI mode3 resp");
+        expect_byte(8'h01, "SPI mode3 len");
+        expect_byte(8'h3C, "SPI mode3 rx data");
+        checks = checks + 1;
+        if (spi_slave_rx !== 8'hA5) begin
+            $display("FAIL: SPI mode3 slave saw %02x, expected a5", spi_slave_rx);
+            errors = errors + 1;
+        end else $display("PASS: SPI mode3 slave saw a5");
+        spi_mode = 0;
+        uart_send(8'h02); uart_send(8'h02); uart_send(8'h01); uart_send(8'h00);
+        expect_byte(8'h82, "SPI_CFG mode0 resp");
+        expect_byte(8'h00, "SPI_CFG mode0 len");
+
+        // SPI mode 1 (CPOL=0, CPHA=1)
+        uart_send(8'h02); uart_send(8'h02); uart_send(8'h01); uart_send(8'h02);
+        expect_byte(8'h82, "SPI_CFG mode1 resp");
+        expect_byte(8'h00, "SPI_CFG mode1 len");
+        spi_mode = 1;
+        uart_send(8'h04); uart_send(8'h01); uart_send(8'hA5);
+        expect_byte(8'h84, "SPI mode1 resp");
+        expect_byte(8'h01, "SPI mode1 len");
+        expect_byte(8'h3C, "SPI mode1 rx data");
+        checks = checks + 1;
+        if (spi_slave_rx !== 8'hA5) begin
+            $display("FAIL: SPI mode1 slave saw %02x, expected a5", spi_slave_rx);
+            errors = errors + 1;
+        end else $display("PASS: SPI mode1 slave saw a5");
+
+        // SPI mode 2 (CPOL=1, CPHA=0)
+        uart_send(8'h02); uart_send(8'h02); uart_send(8'h01); uart_send(8'h01);
+        expect_byte(8'h82, "SPI_CFG mode2 resp");
+        expect_byte(8'h00, "SPI_CFG mode2 len");
+        spi_mode = 2;
+        uart_send(8'h04); uart_send(8'h01); uart_send(8'hA5);
+        expect_byte(8'h84, "SPI mode2 resp");
+        expect_byte(8'h01, "SPI mode2 len");
+        expect_byte(8'h3C, "SPI mode2 rx data");
+        checks = checks + 1;
+        if (spi_slave_rx !== 8'hA5) begin
+            $display("FAIL: SPI mode2 slave saw %02x, expected a5", spi_slave_rx);
+            errors = errors + 1;
+        end else $display("PASS: SPI mode2 slave saw a5");
+        spi_mode = 0;
+        uart_send(8'h02); uart_send(8'h02); uart_send(8'h01); uart_send(8'h00);
+        expect_byte(8'h82, "SPI_CFG restore resp");
+        expect_byte(8'h00, "SPI_CFG restore len");
+
+        // I2C at 400 kHz: divider 37 -> period 4*38 = 152 clocks = 2533 ns
+        uart_send(8'h02); uart_send(8'h02); uart_send(8'h02); uart_send(8'd37);
+        expect_byte(8'h82, "I2C_DIV 400k resp");
+        expect_byte(8'h00, "I2C_DIV 400k len");
+        i2c_got_write = 0;
+        fork
+            begin
+                @(posedge scl); t_scl1 = $time;
+                @(posedge scl); t_scl2 = $time;
+            end
+            begin
+                uart_send(8'h05); uart_send(8'h02); uart_send(8'h50); uart_send(8'h99);
+            end
+        join
+        expect_byte(8'h85, "I2C 400k resp");
+        expect_byte(8'h01, "I2C 400k len");
+        expect_byte(8'h00, "I2C 400k ack ok");
+        checks = checks + 1;
+        if (!i2c_got_write || i2c_written !== 8'h99) begin
+            $display("FAIL: I2C 400k slave wrote %02x got=%0d", i2c_written, i2c_got_write);
+            errors = errors + 1;
+        end else $display("PASS: I2C 400k slave stored 99");
+        checks = checks + 1;
+        if (t_scl2 - t_scl1 < 2400 || t_scl2 - t_scl1 > 2700) begin
+            $display("FAIL: I2C 400k SCL period %0d ns", t_scl2 - t_scl1);
+            errors = errors + 1;
+        end else $display("PASS: I2C 400k SCL period %0d ns", t_scl2 - t_scl1);
+        uart_send(8'h02); uart_send(8'h02); uart_send(8'h02); uart_send(8'd149);
+        expect_byte(8'h82, "I2C_DIV restore resp");
+        expect_byte(8'h00, "I2C_DIV restore len");
+
         // GPIO_SET mask=0x03 value=0x02 -> uio[7]=1, uio[6]=0
         uart_send(8'h07); uart_send(8'h02); uart_send(8'h03); uart_send(8'h02);
         expect_byte(8'h87, "GPIO resp");
@@ -236,23 +357,25 @@ module tb_protocol_emulator;
         expect_byte(8'hFF, "BAD resp");
         expect_byte(8'h01, "BAD code");
 
-        // Baud divider: switch to 521 (60 MHz / 115200 on the demo board)
-        uart_send(8'h02); uart_send(8'h02); uart_send(8'h07); uart_send(8'h09);
+        // Baud divider: switch to 434 (50 MHz / 115200) to prove the
+        // host-programmable divider commits while idle.
+        uart_send(8'h02); uart_send(8'h02); uart_send(8'h07); uart_send(8'hB2);
         expect_byte(8'h82, "BAUD_L write resp");
         expect_byte(8'h00, "BAUD_L write len");
-        uart_send(8'h02); uart_send(8'h02); uart_send(8'h08); uart_send(8'h02);
+        uart_send(8'h02); uart_send(8'h02); uart_send(8'h08); uart_send(8'h01);
         expect_byte(8'h82, "BAUD_H write resp");
         expect_byte(8'h00, "BAUD_H write len");
-        BIT_NS = 521 * 20;
+        #50000;  // let the divider commit while the link is idle
+        BIT_NS = 7233;  // 434 clocks at 60 MHz
         uart_send(8'h01); uart_send(8'h00);
-        expect_byte(8'h81, "PING at 60 MHz divider resp");
-        expect_byte(8'h02, "PING at 60 MHz divider len");
-        expect_byte(8'h4F, "PING at 60 MHz divider O");
-        expect_byte(8'h4B, "PING at 60 MHz divider K");
+        expect_byte(8'h81, "PING at 434 divider resp");
+        expect_byte(8'h02, "PING at 434 divider len");
+        expect_byte(8'h4F, "PING at 434 divider O");
+        expect_byte(8'h4B, "PING at 434 divider K");
         uart_send(8'h03); uart_send(8'h01); uart_send(8'h07);
         expect_byte(8'h83, "BAUD_L read resp");
         expect_byte(8'h01, "BAUD_L read len");
-        expect_byte(8'h09, "BAUD_L read value");
+        expect_byte(8'hB2, "BAUD_L read value");
 
         $display("----");
         if (errors == 0) $display("ALL %0d CHECKS PASSED", checks);
