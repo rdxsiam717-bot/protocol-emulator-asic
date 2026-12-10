@@ -72,6 +72,10 @@ async def test_protocol_emulator(dut):
     dut.ena.value = 1
     dut.ui_in.value = 1  # UART RX idle high
     dut.uio_in.value = 0b00110000  # I2C pullups: SCL and SDA high
+    # Drive a clean 1 -> 0 -> 1 reset pulse: gate-level UDP flop
+    # models need a real RESET_B falling edge to leave X.
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 2)
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 10)
     dut.rst_n.value = 1
@@ -131,6 +135,10 @@ async def test_pio_square_wave(dut):
     dut.ena.value = 1
     dut.ui_in.value = 1
     dut.uio_in.value = 0
+    # Drive a clean 1 -> 0 -> 1 reset pulse: gate-level UDP flop
+    # models need a real RESET_B falling edge to leave X.
+    dut.rst_n.value = 1
+    await ClockCycles(dut.clk, 2)
     dut.rst_n.value = 0
     await ClockCycles(dut.clk, 10)
     dut.rst_n.value = 1
