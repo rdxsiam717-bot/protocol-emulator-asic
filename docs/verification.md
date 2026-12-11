@@ -54,17 +54,28 @@ Two AI tools were used, in different roles.
   RTL, the assembler, the testbenches, the host tools and this
   documentation, ran the simulations and hardening flows, and
   reported the measured numbers quoted here.
-- **Claude** (Anthropic's assistant, used by the author as a chat
-  assistant) proposed an initial architecture sketch and the
-  timestamped edge-capture idea, reviewed Muse's reports, flagged
-  risks, and wrote prompts for Muse. Claude did not write or run
-  RTL, tests or flow runs. Its suggestions were checked against
-  measurements before adoption: the capture design it proposed was
-  replaced once timing measurements showed a better structure, and
-  a prefetch change was reverted when its hardening run measured
-  worse.
 
-[Author to complete: the author's own role in this entry.]
+CLAUDE (Anthropic's chat assistant, used by the author through the chat interface; no access to the repository, CI or tools):
+- Read the Jane Street announcement and FAQ and summarised the rules and judging criteria.
+- Proposed an initial architecture sketch and the timestamped edge-capture idea. Muse compared the sketch with its own design; Muse's design was kept and the edge-capture idea was adopted.
+- Wrote the specification and review prompts the author gave to Muse, including the rule to report only measured numbers.
+- Reviewed Muse's reports for inconsistencies and unsupported claims (stale numbers, bounded versus proved formal labels, timing analysis after the failed gds runs) and suggested the arrival-ordered capture queue that replaced the age-key logic. Muse measured, built and verified it.
+- Some of its advice was overridden by measurement: it advised keeping the instruction memory at 32 words unless a program needed more, and Muse kept the 64-word banked memory; it proposed a 20,000-cell limit that was not a competition rule and was dropped.
+- Claude did not write, run or change any RTL, testbench, flow run or repository file. Every number in this repository comes from Muse's runs, relayed by the author.
+
+AUTHOR (Hriduan Omor Siam):
+- I chose to enter this competition and read the announcement and FAQ.
+- I directed the project. I used Muse to build and verify the design and Claude as a chat assistant for planning and review. I decided which suggestions to keep and which to drop.
+- I decided the main design directions: keeping Muse's two-core design over Claude's one-core sketch, adding the timestamped edge capture, keeping the 64-word bank, and keeping the design as built instead of cutting it to 25K cells.
+- I set the rules Muse worked under: report only measured numbers, quote the applied clock period from the resolved config before any slack, label formal results as proved or bounded, and rerun the full gate after any flow fix.
+- I froze the features on 9 December and the RTL on 11 December, and I decided the final RTL by measurement: the queue capture design stayed and the prefetch variant was reverted because its hardening run measured worse.
+- I passed prompts and reports between the two assistants and asked for measured numbers instead of estimates.
+- I reviewed Muse's reports, the audit findings on the ISA document, and the verification write-up before submission.
+- I commissioned a final read-only audit of the repository against the competition rules and decided which findings to fix, in one commit with no changes under src/.
+- I set the submission plan: the candidate tagging rule (gds, precheck and gate-level simulation all green in one run), a 15 January submission target, and archive copies kept outside GitHub.
+- I followed the Tiny Tapeout flow results through Muse's reports: hardening runs, precheck counts and gate-level simulation results, and I directed the checks after each push.
+- I submitted the Jane Street sign-up form.
+- I did not write the RTL, the assembler or the testbenches myself. Muse did.
 
 Every claim in this write-up comes from a simulation or CI run
 recorded in the repository history, and each one can be reproduced
