@@ -41,10 +41,20 @@ from the public repository with `bash scripts/run_benches.sh`.
   setting (+0.14 percent).
 - cocotb: TESTS=3 PASS=3 on RTL and at gate level (gds #92,
   simulation 32,040,634.99 ns).
-- Hardening: gds #84 is the final candidate (gds success, precheck
-  10/10, gl_test green in one run); gds #92 and #93 repeat the same
-  timing (+2.4682 ns slow-corner setup slack at CLOCK_PERIOD
-  16.667 ns, 0 violators, worst-corner fmax 73.7580 MHz).
+- Hardening: the final-candidate evidence run is commit
+  1c14d1f (tag `submission-candidate-3`, 11 Dec 2026): test
+  run 48762178705, docs run 48762178769 and gds run
+  48762178673 all success, precheck 10/10, gl_test
+  TESTS=3 PASS=3 (simulation 32,040,634.99 ns). Timing
+  +2.4682 ns slow-corner setup slack and +0.1000 ns
+  fast-corner hold at CLOCK_PERIOD 16.667 ns, 0 violators,
+  worst-corner fmax 73.7580 MHz, stdcell 38,041,
+  utilisation 0.467616. gds #84 was the first all-green run
+  (candidate-1); gds #92, #93 and #98 repeat the same timing
+  and metrics on the unchanged RTL. This docs-only naming
+  correction is tagged `submission-candidate-4` after its
+  own all-green run and supersedes candidate-3 as the
+  submission pointer.
 
 ## AI tool use
 
@@ -382,11 +392,21 @@ which is the binding limit.
 ### Final candidate cell and area table
 
 Final candidate: queue design, RTL commit c36a6bf (RTL hash
-0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7),
-final-candidate commit 4913d3bb277d759dc28077dae4e663185a27b6de
-(test files only; RTL unchanged), tagged `submission-candidate-1`.
-The final-candidate run is gds #84 (run 48478859119): gds job
-success, precheck 10/10, and gl_test green in the same run —
+0ddb6e5f9bcac8e5e35ce6d94dabb838a5ea3d3183ddb1eab50c9f94570919a7).
+The final-candidate evidence commit is
+1c14d1f5ce89e9a9e80b4e2293833c12444e4d48 (docs only; RTL
+unchanged), tagged `submission-candidate-3` on 11 Dec 2026.
+Its run set is test 48762178705, docs 48762178769 and gds
+48762178673: all success, precheck 10/10, gl_test
+TESTS=3 PASS=3 FAIL=0 SKIP=0 on the post-layout netlist
+(simulation 32,040,634.99 ns). This naming-correction commit
+changes docs only, is tagged `submission-candidate-4` after
+its own all-green run, and supersedes candidate-3 as the
+submission pointer with identical RTL and metrics. The
+first all-green run was gds #84 (run 48478859119) on commit
+4913d3bb277d759dc28077dae4e663185a27b6de, tagged
+`submission-candidate-1`: gds job success, precheck 10/10,
+and gl_test green in the same run —
 TESTS=2 PASS=2 FAIL=0 SKIP=0 on the post-layout netlist
 (`test/gate_level_netlist.v` copied from `tt_submission/*.v`),
 compiled with sg13cmos5l_io.v, sg13cmos5l_stdcell.v and

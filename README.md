@@ -9,10 +9,17 @@ after fabrication. Built-in SPI and I2C master engines cover the
 common cases, and a per-engine capture unit timestamps pin edges
 into 32-bit records. The design is SystemVerilog, hardened on
 Tiny Tapeout's IHP 130 nm CMOS5L flow at 8x4 tiles and a 60 MHz
-demo-board clock. Final candidate: commit `4913d3b`, tag
-`submission-candidate-1` — gds, precheck 10/10 and gate-level
-test green in one CI run (gds #84), with the full gate-level
-protocol suite passing in gds #92.
+demo-board clock. Final candidate evidence: commit `1c14d1f`,
+tag `submission-candidate-3` — test, docs, gds, precheck 10/10
+and gl_test TESTS=3 PASS=3 green in one CI run set on
+11 Dec 2026 (gds run 48762178673, test run 48762178705, docs
+run 48762178769; applied CLOCK_PERIOD 16.667 ns). This
+correction commit changes docs only and is tagged
+`submission-candidate-4` after its own all-green run,
+superseding candidate-3 as the submission pointer with
+identical RTL and metrics. Earlier milestones: gds #84 was
+the first all-green run (candidate-1) and gds #92 first
+passed all three gate-level tests.
 
 **Run the tests (one command).** Install Icarus Verilog and
 Python 3, then from the repo root:

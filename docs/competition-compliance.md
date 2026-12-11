@@ -18,12 +18,19 @@ unless a flow error forces a fix.
   0 violating endpoints, precheck 10/10 on both runs.
 - [x] One final-candidate commit with gds, precheck 10/10 and
   gl_test green in the same CI run: commit
-  4913d3bb277d759dc28077dae4e663185a27b6de, tagged
-  `submission-candidate-1`, gds #84 (run 48478859119). Applied
-  CLOCK_PERIOD 16.667 ns; slow-corner setup worst slack
-  +2.4682 ns, fast-corner hold +0.1000 ns, 0 violating endpoints,
-  stdcell 38,041, utilisation 0.467616. gl_test green on the
-  post-layout netlist: TESTS=2 PASS=2 FAIL=0 SKIP=0, simulation
+  1c14d1f5ce89e9a9e80b4e2293833c12444e4d48, tagged
+  `submission-candidate-3` (11 Dec 2026), gds run
+  48762178673, test run 48762178705, docs run 48762178769,
+  all success. Applied CLOCK_PERIOD 16.667 ns; slow-corner
+  setup worst slack +2.4682 ns, fast-corner hold
+  +0.1000 ns, 0 violating endpoints, stdcell 38,041,
+  utilisation 0.467616. gl_test green on the post-layout
+  netlist: TESTS=3 PASS=3 FAIL=0 SKIP=0, simulation time
+  32,040,634.99 ns. This docs-only naming correction is
+  tagged `submission-candidate-4` after its own all-green
+  run and supersedes candidate-3 as the submission pointer.
+  The first all-green run was gds #84 (run 48478859119) on
+  4913d3b, candidate-1, with TESTS=2 PASS=2, simulation
   time 10,007,999.66 ns, real time 888.33 s. The earlier gl_test
   failures were testbench faults (missing sg13cmos5l_udp.v
   primitives, then USE_POWER_PINS compiled against a netlist
@@ -67,9 +74,11 @@ unless a flow error forces a fix.
   sends no confirmation email).
 - [ ] Final submission form sent with the repository link. Jane
   Street publishes the form closer to the deadline.
-- [x] Gate-level simulation green on the final netlist: gds #92
-  gl_test TESTS=3 PASS=3 (simulation 32,040,634.99 ns, real
-  2,895.47 s); gds #84 TESTS=2 PASS=2 in the candidate run.
+- [x] Gate-level simulation green on the final netlist: the
+  1c14d1f run (gds 48762178673) gl_test TESTS=3 PASS=3
+  (simulation 32,040,634.99 ns); gds #92 first reached
+  TESTS=3 PASS=3 (real 2,895.47 s) and gds #84 had
+  TESTS=2 PASS=2 in the first all-green run.
 
 ## Judging criteria alignment
 
